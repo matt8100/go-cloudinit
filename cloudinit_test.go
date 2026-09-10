@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v3"
 )
 
 func TestConfigRender(t *testing.T) {
@@ -133,6 +133,38 @@ func TestConfigRender(t *testing.T) {
 		if !strings.Contains(string(rendered), needle) {
 			t.Fatalf("rendered config missing %q\n%s", needle, rendered)
 		}
+	}
+}
+
+func TestConfigRenderExtensionsAndExplicitEmptyDisableRootOpts(t *testing.T) {
+	cfg := Config{
+		DisableRootOpts: StringPtr(""),
+		Extra: RawObject{
+			"vendor_config": RawObject{"enabled": true},
+		},
+	}
+
+	rendered, err := cfg.Render()
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	for _, needle := range []string{
+		"disable_root_opts: \"\"",
+		"vendor_config:\n    enabled: true",
+	} {
+		if !strings.Contains(string(rendered), needle) {
+			t.Fatalf("rendered config missing %q\n%s", needle, rendered)
+		}
+	}
+}
+
+func TestConfigExtraRejectsSupportedModuleNames(t *testing.T) {
+	err := (Config{Extra: RawObject{"hostname": "vendor-host"}}).Validate()
+	if err == nil {
+		t.Fatal("Validate() returned nil error for extension colliding with a supported module")
+	}
+	if !strings.Contains(err.Error(), "extra.hostname") {
+		t.Fatalf("expected collision error path, got %v", err)
 	}
 }
 

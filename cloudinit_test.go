@@ -1,6 +1,8 @@
 package cloudinit
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1506,5 +1508,285 @@ func TestAdditionalModuleValidationErrors(t *testing.T) {
 		if !strings.Contains(message, needle) {
 			t.Fatalf("expected validation error to mention %q\n%s", needle, message)
 		}
+	}
+}
+
+func TestMarshalYAMLForms(t *testing.T) {
+	tests := []struct {
+		name  string
+		value yaml.Marshaler
+		want  string
+	}{
+		{"bool or string unset", BoolOrStringValue{}, "null"},
+		{"int", IntValue(5), "5"},
+		{"int bool", IntBoolValue(false), "false"},
+		{"int string", IntStringValue("os"), "os"},
+		{"int bool string unset", IntBoolStringValue{}, "null"},
+		{"string slice as string", StringOrStringSlice{String: "auto"}, "auto"},
+		{"string slice as list", StringOrStringSlice{List: []string{"a", "b"}}, "- a\n- b"},
+		{"string or int as string", StringOrInt{String: "auto"}, "auto"},
+		{"string or int as int", StringOrInt{Int: Int(1)}, "1"},
+		{"nullable string", StringSetting("x"), "x"},
+		{"nullable null", NullSetting(), "null"},
+		{"nullable unset", NullableString{}, "null"},
+		{"command map", CommandCollection{Map: CommandMap{"a": ShellCommand("x")}}, "a: x"},
+		{"command collection unset", CommandCollection{}, "null"},
+		{"string list", StringCollection{List: []string{"a"}}, "- a"},
+		{"string map", StringCollection{Map: map[string]string{"a": "x"}}, "a: x"},
+		{"string collection unset", StringCollection{}, "null"},
+		{"hosts enabled", ManageEtcHostsEnabled(), "true"},
+		{"hosts disabled", ManageEtcHostsDisabled(), "false"},
+		{"locale unset", LocaleValue{}, "null"},
+		{"resize unset", ResizeRootFSValue{}, "null"},
+		{"versioned package", PackageSpec{Name: "jq", Version: "1.6"}, "- jq\n- \"1.6\""},
+		{"group without members", Group("admins"), "admins"},
+		{"auto size", AutoSize(), "auto"},
+		{"size unset", SizeOrValue{}, "null"},
+		{"remove layout", RemoveLayout(), "remove"},
+		{"simple layout", SimpleLayout(true), "true"},
+		{"partition layout", DiskLayout{Parts: []PartitionLayout{{Size: 50}, {Size: 50, Type: "82"}}}, "- 50\n- - 50\n  - \"82\""},
+		{"phone home fields", PhoneHomePost{Fields: []PhoneHomeField{PhoneHomeFQDN}}, "- fqdn"},
+		{"delay minutes", DelayMinutes(5), "5"},
+		{"delay unset", DelayValue{}, "null"},
+		{"condition bool", ConditionAlways(true), "true"},
+		{"condition string", ConditionString("test -f /x"), "test -f /x"},
+		{"condition unset", ConditionValue{}, "null"},
+		{"deprecated bool", BoolOrStringDeprecated{Bool: Bool(true)}, "true"},
+		{"deprecated string", BoolOrStringDeprecated{String: "true"}, "\"true\""},
+		{"rsyslog unset", RsyslogConfigEntry{}, "null"},
+		{"rsyslog file", RsyslogFile("a.conf", "x"), "content: x\nfilename: a.conf"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := yaml.Marshal(tt.value)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			if got := TrimmedYAML(out); got != tt.want {
+				t.Fatalf("Marshal() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMarshalYAMLRejectsInvalidForms(t *testing.T) {
+	tests := []struct {
+		name  string
+		value yaml.Marshaler
+	}{
+		{"bool and string", BoolOrStringValue{Bool: Bool(true), String: "x"}},
+		{"int and bool and string", IntBoolStringValue{Int: Int(1), Bool: Bool(true), String: "x"}},
+		{"string and list", StringOrStringSlice{String: "x", List: []string{"y"}}},
+		{"string and int", StringOrInt{String: "x", Int: Int(1)}},
+		{"string and null", NullableString{String: StringPtr("x"), Null: true}},
+		{"command list and map", CommandCollection{List: []Command{ShellCommand("x")}, Map: CommandMap{"a": ShellCommand("x")}}},
+		{"string list and map", StringCollection{List: []string{"x"}, Map: map[string]string{"a": "x"}}},
+		{"hosts mode", ManageEtcHostsValue{Mode: "bad"}},
+		{"locale name and enabled", LocaleValue{Name: "C", Enabled: Bool(true)}},
+		{"resize enabled and mode", ResizeRootFSValue{Enabled: Bool(true), Mode: ResizeRootFSNoBlock}},
+		{"empty command", Command{}},
+		{"package without name", PackageSpec{}},
+		{"package group without manager", ManagedPackageGroup{}},
+		{"empty package entry", PackageEntry{}},
+		{"group without name", GroupEntry{}},
+		{"user without identity", UserEntry{}},
+		{"mount without spec", MountEntry{}},
+		{"partition without size", PartitionLayout{}},
+		{"empty layout", DiskLayout{}},
+		{"post all and fields", PhoneHomePost{All: true, Fields: []PhoneHomeField{PhoneHomeFQDN}}},
+		{"delay now and minutes", DelayValue{Now: true, Minutes: Int(1)}},
+		{"condition bool and string", ConditionValue{Bool: Bool(true), Command: &Command{String: "x"}, String: "x"}},
+		{"deprecated bool and string", BoolOrStringDeprecated{Bool: Bool(true), String: "x"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if out, err := yaml.Marshal(tt.value); err == nil {
+				t.Fatalf("Marshal() = %q, want error", out)
+			}
+		})
+	}
+}
+
+func TestConfigMarshalAndString(t *testing.T) {
+	valid := Config{Hostname: "web-01"}
+	out, err := yaml.Marshal(map[string]any{"user_data": valid})
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	if got, want := TrimmedYAML(out), "user_data:\n    hostname: web-01"; got != want {
+		t.Fatalf("Marshal() = %q, want %q", got, want)
+	}
+	text, err := valid.String()
+	if err != nil {
+		t.Fatalf("String() error = %v", err)
+	}
+	if want := Header + "hostname: web-01\n"; text != want {
+		t.Fatalf("String() = %q, want %q", text, want)
+	}
+
+	invalid := Config{PowerState: &PowerState{}}
+	if _, err := yaml.Marshal(invalid); err == nil {
+		t.Fatal("Marshal() returned nil error for invalid config")
+	}
+	if _, err := invalid.String(); err == nil {
+		t.Fatal("String() returned nil error for invalid config")
+	}
+}
+
+func TestRenderReturnsErrorForUnmarshalableExtra(t *testing.T) {
+	if _, err := (Config{Extra: RawObject{"vendor": func() {}}}).Render(); err == nil {
+		t.Fatal("Render() returned nil error for a value YAML cannot represent")
+	}
+}
+
+func TestValidationErrorStrings(t *testing.T) {
+	if got := (ValidationError{Message: "broken"}).Error(); got != "broken" {
+		t.Fatalf("Error() without path = %q", got)
+	}
+	if got := (ValidationErrors{}).Error(); got != "validation failed" {
+		t.Fatalf("Error() on empty collection = %q", got)
+	}
+}
+
+// TestValidateReportsExactPaths checks the full set of reported paths, so both
+// missing and spurious errors fail.
+func TestValidateReportsExactPaths(t *testing.T) {
+	ansibleWith := func(edit func(*AnsibleConfig)) Config {
+		ansible := &AnsibleConfig{InstallMethod: AnsibleInstallMethodPip, PackageName: "ansible"}
+		edit(ansible)
+		return Config{Ansible: ansible}
+	}
+	both := &IntBoolStringValue{Int: Int(1), Bool: Bool(true)}
+	tests := []struct {
+		name string
+		cfg  Config
+		want []string
+	}{
+		{"extra empty name", Config{Extra: RawObject{"": 1}}, []string{"extra"}},
+		{"locale both", Config{Locale: &LocaleValue{Name: "C", Enabled: Bool(true)}}, []string{"locale"}},
+		{"locale unset", Config{Locale: &LocaleValue{}}, []string{"locale"}},
+		{"packages", Config{Packages: []PackageEntry{Package(""), APTPackages(PackageSpec{}), SnapPackages(PackageSpec{}), APTPackages(), {}}},
+			[]string{"packages[0]", "packages[1].apt[0]", "packages[2].snap[0]", "packages[3]", "packages[4]"}},
+		{"apt", Config{APT: &APTConfig{DisableSuites: []string{""}, DebconfSelections: map[string]string{}, Sources: map[string]APTSource{"a": {}}}},
+			[]string{"apt.disable_suites[0]", "apt.debconf_selections", "apt.sources.a"}},
+		{"apt mirrors", Config{APT: &APTConfig{Primary: []APTMirrorConfig{
+			{"arches": "amd64", "uri": "relative", "search": []any{"https://a.example", "relative", ""}, "search_dns": "yes", "keyid": 1, "bogus": 1},
+			{"arches": []string{}},
+		}}}, []string{"apt.primary[0].arches", "apt.primary[0].uri", "apt.primary[0].search[1]", "apt.primary[0].search[2]",
+			"apt.primary[0].search_dns", "apt.primary[0].keyid", "apt.primary[0].bogus", "apt.primary[1].arches"}},
+		{"apt pipelining both", Config{APTPipelining: both}, []string{"apt_pipelining"}},
+		{"apt pipelining valid", Config{APTPipelining: IntValue(5)}, nil},
+		{"snap empty", Config{Snap: &SnapConfig{}}, []string{"snap"}},
+		{"snap empty collections", Config{Snap: &SnapConfig{Assertions: &StringCollection{}, Commands: &CommandCollection{}}},
+			[]string{"snap.assertions", "snap.commands"}},
+		{"snap maps", Config{Snap: &SnapConfig{Assertions: &StringCollection{Map: map[string]string{"a": "x"}},
+			Commands: &CommandCollection{Map: CommandMap{"ok": ShellCommand("x"), "bad": {}, "arg": ExecCommand("snap", "")}}}},
+			[]string{"snap.commands.bad", "snap.commands.arg[1]"}},
+		{"yum dir only", Config{YumRepoDir: "/etc/yum.repos.d"}, []string{"yum_repo_dir"}},
+		{"yum uris and options", Config{YumRepos: YumRepos{"a": {BaseURL: "x", Metalink: "x", MirrorList: "x", Options: map[string]any{"nil": nil}}}},
+			[]string{"yum_repos.a.baseurl", "yum_repos.a.metalink", "yum_repos.a.mirrorlist", "yum_repos.a.nil"}},
+		{"yum empty option", Config{YumRepos: YumRepos{"a": {BaseURL: "https://a.example", Options: map[string]any{"": 1}}}},
+			[]string{"yum_repos.a", "yum_repos.a"}},
+		{"zypper", Config{Zypper: &ZypperConfig{}}, []string{"zypper"}},
+		{"zypper uri", Config{Zypper: &ZypperConfig{Repos: []ZypperRepo{{ID: "a", BaseURL: "x"}}}}, []string{"zypper.repos[0].baseurl"}},
+		{"commands", Config{BootCmd: []Command{NullCommand(), {}, ExecCommand("a", "")}}, []string{"bootcmd[0]", "bootcmd[1]", "bootcmd[2][1]"}},
+		{"write_files source", Config{WriteFiles: []WriteFile{{Path: "/a", Source: &WriteFileSource{}}, {Path: "/b", Source: &WriteFileSource{URI: "file:relative"}}}},
+			[]string{"write_files[0].source.uri", "write_files[1].source.uri"}},
+		{"groups", Config{Groups: []GroupEntry{Group(""), Group("a", "")}}, []string{"groups[0]", "groups[1].members[0]"}},
+		{"users", Config{Users: []UserEntry{{}, {Name: "a", SSHRedirectUser: Bool(true), SSHImportID: []string{"gh:a"}}}},
+			[]string{"users[0]", "users[1].ssh_import_id"}},
+		{"chpasswd", Config{ChPasswd: &ChPasswd{Users: []PasswordUser{
+			{Password: "x"}, {Name: "a"}, {Name: "b", Type: PasswordTypeRandom, Password: "x"}, {Name: "c", Type: "bad"}, {Name: "d", Type: PasswordTypeRandom}}}},
+			[]string{"chpasswd.users[0].name", "chpasswd.users[1].password", "chpasswd.users[2].password", "chpasswd.users[3].type"}},
+		{"ssh", Config{SSHGenKeyTypes: []SSHKeyType{"dsa"}, SSHAuthorizedKeys: []string{""}, SSHImportID: []string{""},
+			SSHPWAuth: &BoolOrStringValue{}, SSHKeys: &SSHKeys{}, SSHConsole: &SSHConsoleConfig{}},
+			[]string{"ssh_genkeytypes[0]", "ssh_authorized_keys[0]", "ssh_import_id[0]", "ssh_pwauth", "ssh_keys", "ssh.emit_keys_to_console"}},
+		{"ssh_pwauth both", Config{SSHPWAuth: &BoolOrStringValue{Bool: Bool(true), String: "yes"}}, []string{"ssh_pwauth"}},
+		{"ssh_keys valid", Config{SSHKeys: &SSHKeys{RSACertificate: "x"}}, nil},
+		{"ca_certs", Config{CACerts: &CACertsConfig{}}, []string{"ca_certs"}},
+		{"ca_certs empty entry", Config{CACerts: &CACertsConfig{Trusted: []string{""}}}, []string{"ca_certs.trusted[0]"}},
+		{"mounts", Config{Mounts: []MountEntry{{}}, MountDefaultFields: &MountDefaults{StringPtr("")}}, []string{"mounts[0]", "mount_default_fields[0]"}},
+		{"swap", Config{Swap: &SwapDefinition{Size: &SizeOrValue{}, MaxSize: AutoSize()}}, []string{"swap.size", "swap.maxsize"}},
+		{"swap values", Config{Swap: &SwapDefinition{Size: HumanSize("1 GB"), MaxSize: BytesSize(-1)}}, []string{"swap.size", "swap.maxsize"}},
+		{"disks", Config{DeviceAliases: map[string]string{"a": ""}, DiskSetup: DiskSetupMap{"b": {}, "c": {TableType: "bad", Layout: RemoveLayout()}}},
+			[]string{"device_aliases.a", "disk_setup.b.layout", "disk_setup.c.table_type"}},
+		{"filesystems", Config{FSSetup: []FilesystemSetup{
+			{},
+			{Device: "/dev/sda1", Filesystem: "ext4", Partition: &StringOrInt{String: "auto", Int: Int(1)}, ExtraOpts: &StringOrStringSlice{String: "a", List: []string{"b"}}},
+			{Device: "/dev/sda2", Filesystem: "ext4", Partition: &StringOrInt{Int: Int(1)}, ExtraOpts: &StringOrStringSlice{List: []string{"b"}}},
+			{Device: "/dev/sda3", Filesystem: "ext4", Partition: &StringOrInt{String: "none"}},
+		}}, []string{"fs_setup[0].device", "fs_setup[0].filesystem", "fs_setup[1].partition", "fs_setup[1].extra_opts"}},
+		{"phone_home", Config{PhoneHome: &PhoneHomeConfig{Tries: Int(-1), Post: &PhoneHomePost{}}},
+			[]string{"phone_home.url", "phone_home.tries", "phone_home.post"}},
+		{"phone_home all and fields", Config{PhoneHome: &PhoneHomeConfig{URL: "https://a.example", Post: &PhoneHomePost{All: true, Fields: []PhoneHomeField{PhoneHomeFQDN}}}},
+			[]string{"phone_home.post"}},
+		{"phone_home without post", Config{PhoneHome: &PhoneHomeConfig{URL: "https://a.example"}}, nil},
+		{"power_state", Config{PowerState: &PowerState{Mode: "bad", Delay: &DelayValue{}, Timeout: Int(-1), Condition: &ConditionValue{Bool: Bool(true), String: "x"}}},
+			[]string{"power_state.mode", "power_state.delay", "power_state.timeout", "power_state.condition"}},
+		{"power_state delay", Config{PowerState: &PowerState{Mode: Halt, Delay: &DelayValue{Now: true, Minutes: Int(-1)}}},
+			[]string{"power_state.delay", "power_state.delay"}},
+		{"power_state condition command", Config{PowerState: &PowerState{Mode: Halt, Condition: ConditionCommand(NullCommand())}}, []string{"power_state.condition"}},
+		{"growpart", Config{GrowPart: &GrowPartConfig{Mode: "bad", Devices: []string{""}}}, []string{"growpart.mode", "growpart.devices[0]"}},
+		{"resize both", Config{ResizeRootFS: &ResizeRootFSValue{Enabled: Bool(true), Mode: "bad"}}, []string{"resize_rootfs", "resize_rootfs"}},
+		{"resize unset", Config{ResizeRootFS: &ResizeRootFSValue{}}, []string{"resize_rootfs"}},
+		{"system", Config{ByobuByDefault: "bad", Fan: &FanConfig{}, Updates: &HotplugUpdates{Network: &HotplugNetworkConfig{}}, Keyboard: &KeyboardConfig{},
+			RandomSeed: &RandomSeedConfig{Encoding: "bad"}, WireGuard: &WireGuardConfig{}},
+			[]string{"byobu_by_default", "fan.config", "updates.network.when", "keyboard.layout", "random_seed.encoding", "wireguard.interfaces"}},
+		{"grub both", Config{GrubDpkg: &GrubDpkgConfig{GrubPCInstallDevicesEmpty: &BoolOrStringDeprecated{Bool: Bool(true), String: "x"}}},
+			[]string{"grub_dpkg.grub-pc/install_devices_empty"}},
+		{"grub bool", Config{GrubDpkg: &GrubDpkgConfig{GrubPCInstallDevicesEmpty: &BoolOrStringDeprecated{Bool: Bool(true)}}}, nil},
+		{"grub string", Config{GrubDpkg: &GrubDpkgConfig{GrubPCInstallDevicesEmpty: &BoolOrStringDeprecated{String: "true"}}}, nil},
+		{"ansible method", ansibleWith(func(a *AnsibleConfig) { a.InstallMethod = "bad" }), []string{"ansible.install_method"}},
+		{"ansible sections", ansibleWith(func(a *AnsibleConfig) {
+			a.Pull, a.Galaxy, a.SetupController = &AnsiblePull{}, &AnsibleGalaxy{}, &AnsibleSetupController{}
+		}), []string{"ansible.pull.url", "ansible.pull.playbook_name", "ansible.galaxy.actions", "ansible.setup_controller"}},
+		{"ansible repository", ansibleWith(func(a *AnsibleConfig) {
+			a.SetupController = &AnsibleSetupController{Repositories: []AnsibleRepository{{}}}
+		}), []string{"ansible.setup_controller.repositories[0].path", "ansible.setup_controller.repositories[0].source"}},
+		{"chef empty", Config{Chef: &ChefConfig{}}, []string{"chef", "chef.server_url", "chef.validation_name"}},
+		{"chef enums", Config{Chef: &ChefConfig{ServerURL: "https://a.example", ValidationName: "v", InstallType: "bad", ChefLicense: "bad"}},
+			[]string{"chef.install_type", "chef.chef_license"}},
+		{"landscape", Config{Landscape: &LandscapeConfig{Client: &LandscapeClient{LogLevel: "bad"}}},
+			[]string{"landscape.client.account_name", "landscape.client.computer_title", "landscape.client.log_level"}},
+		{"lxd empty", Config{LXD: &LXDConfig{}}, []string{"lxd"}},
+		{"lxd", Config{LXD: &LXDConfig{Preseed: "x", Init: &LXDInit{StorageBackend: "bad"}, Bridge: &LXDBridge{IPv4Address: "192.0.2.1", IPv6Address: "2001:db8::1"}}},
+			[]string{"lxd", "lxd.init.storage_backend", "lxd.bridge.mode", "lxd.bridge.ipv4_netmask", "lxd.bridge.ipv6_netmask"}},
+		{"lxd bridge mode", Config{LXD: &LXDConfig{Init: &LXDInit{StorageBackend: LXDStorageBackendZFS}, Bridge: &LXDBridge{Mode: "bad"}}}, []string{"lxd.bridge.mode"}},
+		{"puppet", Config{Puppet: &PuppetConfig{InstallType: "bad"}}, []string{"puppet.install_type"}},
+		{"rh_subscription mixed", Config{RHSubscription: &RHSubscriptionConfig{Username: "a", Org: "b", ServiceLevel: "x"}},
+			[]string{"rh_subscription", "rh_subscription", "rh_subscription", "rh_subscription.service-level"}},
+		{"rsyslog", Config{Rsyslog: &RsyslogConfig{ServiceReloadCommand: &StringOrStringSlice{String: "bad"}, Configs: []RsyslogConfigEntry{{}},
+			Remotes: map[string]string{"comment": "# only", "words": "a b c", "port": "host:bad"}}},
+			[]string{"rsyslog.service_reload_command", "rsyslog.configs[0].content", "rsyslog.remotes.comment", "rsyslog.remotes.words", "rsyslog.remotes.port"}},
+		{"rsyslog valid remotes", Config{Rsyslog: &RsyslogConfig{Remotes: map[string]string{
+			"filter": "*.* @@192.0.2.1:514 # main", "v6": "@[2001:db8::1]:514"}}}, nil},
+		{"ntp", Config{NTP: &NTPConfig{"servers": "a", "peers": []string{""}, "ntp_client": 1, "bogus": 1, "config": "x"}},
+			[]string{"ntp.servers", "ntp.peers[0]", "ntp.ntp_client", "ntp.bogus", "ntp.config"}},
+		{"ntp empty config", Config{NTP: &NTPConfig{"config": map[string]any{}}}, []string{"ntp.config"}},
+		{"ntp config", Config{NTP: &NTPConfig{"config": map[string]any{"template": 1, "bogus": 1}}}, []string{"ntp.config.template", "ntp.config.bogus"}},
+		{"ntp hostnames", Config{NTP: &NTPConfig{"servers": []string{"192.0.2.1", "2001:db8::1", "ntp.example.com.", "a..b", "-a", "a_b", ".", strings.Repeat("a", 64)}}},
+			[]string{"ntp.servers[3]", "ntp.servers[4]", "ntp.servers[5]", "ntp.servers[6]", "ntp.servers[7]"}},
+		{"ubuntu_pro", Config{UbuntuPro: &UbuntuProConfig{Config: &UbuntuProSettings{HTTPProxy: StringSetting("x"), HTTPSProxy: NullSetting()}}},
+			[]string{"ubuntu_pro.config.http_proxy"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			if err := tt.cfg.Validate(); err != nil {
+				var errs ValidationErrors
+				if !errors.As(err, &errs) {
+					t.Fatalf("Validate() returned %T, want ValidationErrors", err)
+				}
+				for _, e := range errs {
+					got = append(got, e.Path)
+				}
+			}
+			want := slices.Clone(tt.want)
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("Validate() paths =\n%q, want\n%q", got, want)
+			}
+		})
 	}
 }

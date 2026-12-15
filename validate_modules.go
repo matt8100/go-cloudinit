@@ -175,7 +175,7 @@ func validateCommandCollection(errs *ValidationErrors, path string, value *Comma
 		return true
 	case len(value.Map) > 0 && len(value.List) == 0:
 		for name, command := range value.Map {
-			validateCommands(errs, path+"."+name, []Command{command}, false)
+			validateCommand(errs, path+"."+name, command, false)
 		}
 		return true
 	case len(value.List) == 0 && len(value.Map) == 0:
@@ -499,26 +499,29 @@ func validateZypper(errs *ValidationErrors, config *ZypperConfig) {
 
 func validateCommands(errs *ValidationErrors, path string, commands []Command, allowNull bool) {
 	for i, cmd := range commands {
-		itemPath := formatIndex(path, i)
-		switch {
-		case cmd.Null:
-			if cmd.String != "" || len(cmd.Args) > 0 {
-				errs.add(itemPath, "must define exactly one of String, Args, or Null")
-				continue
-			}
-			if !allowNull {
-				errs.add(itemPath, "null commands are not allowed here")
-			}
-		case cmd.String != "" && len(cmd.Args) == 0:
-		case cmd.String == "" && len(cmd.Args) > 0:
-			for j, arg := range cmd.Args {
-				if arg == "" {
-					errs.add(formatIndex(itemPath, j), "command arguments must be non-empty")
-				}
-			}
-		default:
-			errs.add(itemPath, "must define exactly one of String, Args, or Null")
+		validateCommand(errs, formatIndex(path, i), cmd, allowNull)
+	}
+}
+
+func validateCommand(errs *ValidationErrors, path string, cmd Command, allowNull bool) {
+	switch {
+	case cmd.Null:
+		if cmd.String != "" || len(cmd.Args) > 0 {
+			errs.add(path, "must define exactly one of String, Args, or Null")
+			return
 		}
+		if !allowNull {
+			errs.add(path, "null commands are not allowed here")
+		}
+	case cmd.String != "" && len(cmd.Args) == 0:
+	case cmd.String == "" && len(cmd.Args) > 0:
+		for i, arg := range cmd.Args {
+			if arg == "" {
+				errs.add(formatIndex(path, i), "command arguments must be non-empty")
+			}
+		}
+	default:
+		errs.add(path, "must define exactly one of String, Args, or Null")
 	}
 }
 
@@ -856,7 +859,7 @@ func validatePowerState(errs *ValidationErrors, power *PowerState) {
 			errs.add("power_state.condition", "must define exactly one of Bool, Command, or String")
 		}
 		if power.Condition.Command != nil {
-			validateCommands(errs, "power_state.condition", []Command{*power.Condition.Command}, false)
+			validateCommand(errs, "power_state.condition", *power.Condition.Command, false)
 		}
 	}
 }

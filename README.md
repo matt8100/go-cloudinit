@@ -2,7 +2,7 @@
 
 A Go library for building, validating, and rendering `#cloud-config` documents.
 
-It gives you a typed `Config` struct that mirrors cloud-init's schema, so programs can produce
+It gives you a typed `Config` struct modeled on cloud-init's schema, so programs can produce
 cloud-config on the fly instead of templating YAML strings by hand. Rendering and validation are
 both pure Go — no external tooling is needed at runtime.
 
@@ -17,6 +17,7 @@ both pure Go — no external tooling is needed at runtime.
 - [Supported modules](#supported-modules)
 - [Development](#development)
 - [Project layout](#project-layout)
+- [License](#license)
 
 ## Installation
 
@@ -91,7 +92,7 @@ write_files:
 
 | Symbol | Purpose |
 | --- | --- |
-| `Config` | The whole document. Every cloud-config module is a field. |
+| `Config` | The whole document. Each supported top-level key is a field. |
 | `(Config) Render() ([]byte, error)` | Validates, then returns the full document including the `#cloud-config` header. |
 | `(Config) String() (string, error)` | Same as `Render`, as a `string`. |
 | `(Config) Validate() error` | Validates without rendering. Returns `ValidationErrors`. |
@@ -99,14 +100,16 @@ write_files:
 | `Header` | The `"#cloud-config\n"` prefix constant. |
 | `TrimmedYAML([]byte) string` | Strips surrounding whitespace from rendered YAML; handy in tests. |
 | `SupportedModules` / `SupportedModuleSet()` | The list (and set form) of top-level keys this package models. |
-| `Config.Extra` | Inline map for vendor-specific top-level keys not modeled by `Config`. |
+| `Config.Extra` | Inline map for top-level keys not modeled by `Config`. |
 
-`Render` always validates first, so a successful render is always a schema-shaped document.
+`Render` always validates first and returns an error instead of an invalid document. The contents of
+`Extra` are the exception: they are rendered as given.
 
 ### Vendor extensions
 
-Top-level keys outside the modeled schema go in `Extra`, which is inlined into the rendered
-document:
+Top-level keys that `Config` does not model go in `Extra`, which is inlined into the rendered
+document. Use it for vendor-specific keys, and for cloud-init keys that have no typed field, such as
+`output`, `merge_how`, `reporting`, and `vendor_data`:
 
 ```go
 cfg := cloudinit.Config{
@@ -118,7 +121,11 @@ cfg := cloudinit.Config{
 ```
 
 Extension names must be non-empty and must not collide with a module `Config` already supports —
-validation reports `extra.<name>: conflicts with a supported module` if they do.
+validation reports `extra.<name>: conflicts with a supported module` if they do. Nothing else about
+them is checked.
+
+cloud-init's own schema does not allow unknown top-level keys, so `cloud-init schema` rejects a
+document that contains vendor-specific ones.
 
 ## Working with optional and union values
 
@@ -182,6 +189,9 @@ if errors.As(err, &errs) {
 
 `ValidationErrors` is a `[]ValidationError`, each with a `Path` and `Message`.
 
+Some rules are deliberately stricter than the upstream schema. For example, `ansible` requires
+`install_method` and `package_name`, and `chef` requires `server_url` and `validation_name`.
+
 ## Supported modules
 
 The package models a broad slice of the cloud-config surface. `SupportedModules` is the
@@ -227,7 +237,8 @@ them against the real schema:
 cloud-init schema -c <rendered-file> -t cloud-config
 ```
 
-Without the binary, those tests skip. You can also run the check by hand on any rendered document.
+Without the binary, those tests skip. They were last verified against cloud-init 25.1.4. You can also
+run the check by hand on any rendered document.
 
 ## Project layout
 
@@ -244,3 +255,7 @@ Without the binary, those tests skip. You can also run the check by hand on any 
 | `integration_test.go` | Optional `cloud-init schema` verification |
 
 See `AGENTS.md` for contribution conventions.
+
+## License
+
+[MIT](LICENSE)

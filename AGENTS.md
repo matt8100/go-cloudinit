@@ -26,4 +26,4 @@ Prefer small, domain-focused files over monolithic ones. When fixing a bug, add 
 Tests use Go’s standard `testing` package. Name tests as `TestXxx`, and add regression tests for every schema or validation bug you fix. Put most cases in `cloudinit_test.go`; use `integration_test.go` only for checks that depend on the external `cloud-init` binary.
 
 ## Commit & Pull Request Guidelines
-There is no established Git history yet. Use short, imperative commit subjects such as `validate apt source keys`. Pull requests should explain user-visible behavior changes, list validation/rendering impacts, and note the verification run (for example, `gofmt -w *.go` and `go test ./...`). Screenshots are not relevant for this library.
+Use short, imperative commit subjects such as `validate apt source keys`. Pull requests should explain user-visible behavior changes, list validation/rendering impacts, and note the verification run (for example, `gofmt -w *.go` and `go test ./...`). Screenshots are not relevant for this library.

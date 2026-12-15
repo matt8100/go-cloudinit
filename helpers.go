@@ -5,8 +5,6 @@ import (
 	"net/url"
 	"slices"
 	"strings"
-
-	"go.yaml.in/yaml/v3"
 )
 
 // Bool returns a pointer to v.
@@ -43,14 +41,6 @@ func validateURI(v string) bool {
 
 func valueTrue(v *bool) bool {
 	return v != nil && *v
-}
-
-func marshalNode(value any) (*yaml.Node, error) {
-	var node yaml.Node
-	if err := node.Encode(value); err != nil {
-		return nil, err
-	}
-	return &node, nil
 }
 
 // BoolOrStringValue represents a YAML value that may be either a bool or string.
@@ -204,24 +194,6 @@ func (v NullableString) MarshalYAML() (any, error) {
 
 // RawObject represents an untyped YAML object subtree.
 type RawObject map[string]any
-
-func mapHasKeys(m map[string]any, keys ...string) bool {
-	for _, key := range keys {
-		if _, ok := m[key]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func nestedMap(m map[string]any, key string) map[string]any {
-	value, ok := m[key]
-	if !ok {
-		return nil
-	}
-	child, _ := value.(map[string]any)
-	return child
-}
 
 // CommandMap maps names to command definitions.
 type CommandMap map[string]Command

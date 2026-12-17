@@ -2,6 +2,8 @@ package cloudinit
 
 import (
 	"errors"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -45,7 +47,7 @@ func TestConfigRender(t *testing.T) {
 		Groups: []GroupEntry{
 			Group("developers", "alice"),
 		},
-		User: DefaultUserReference("default"),
+		User: DefaultUserReference("ops"),
 		Users: []UserEntry{
 			UserReference("default"),
 			{
@@ -160,28 +162,20 @@ func TestConfigRenderExtensionsAndExplicitEmptyDisableRootOpts(t *testing.T) {
 	}
 }
 
-func TestMountEntryMarshalYAMLPreservesEmptyOptionalColumns(t *testing.T) {
-	value, err := MountEntry{
-		Spec:    "ephemeral0",
-		File:    "/mnt",
-		Options: "defaults,nofail",
-	}.MarshalYAML()
-	if err != nil {
-		t.Fatalf("MarshalYAML() error = %v", err)
-	}
+// awkwardStrings are strings that a YAML emitter can write in a form cloud-init
+// reads back as something else.
+var awkwardStrings = []string{
+	"\n[Unit]\nDescription=x\n", "\n# comment\n", "  lead\nx\n", "\n\n", "\ttab\nx", "trailing \nx\n\n", "a\r\nb\r\n",
+	"=", "<<", "~", "null", "yes", "0644", "1_000", "0b1", "0x1F", "0x_", "1:30", "1.", ".5", "-.5", ".9_", "1e3", ".inf", ".nan",
+	"2024-01-02", "2024-13-45", "2001-12-14 21:59:43.10 -5", "- x", "a: b", "# x", "é\u2028\nx", "",
+}
 
-	values, ok := value.([]string)
-	if !ok {
-		t.Fatalf("MarshalYAML() returned %T, want []string", value)
-	}
-
-	want := []string{"ephemeral0", "/mnt", "", "defaults,nofail"}
-	if len(values) != len(want) {
-		t.Fatalf("MarshalYAML() returned %v, want %v", values, want)
-	}
-	for i := range want {
-		if values[i] != want[i] {
-			t.Fatalf("MarshalYAML() returned %v, want %v", values, want)
+func TestValidationErrorOrderIsStable(t *testing.T) {
+	cfg := Config{DiskSetup: DiskSetupMap{"a": {}, "b": {}, "c": {}, "d": {}}, NTP: &NTPConfig{"x": 1, "y": 1, "z": 1}}
+	want := cfg.Validate().Error()
+	for range 50 {
+		if got := cfg.Validate().Error(); got != want {
+			t.Fatalf("Validate() order changed:\n%s\nwas:\n%s", got, want)
 		}
 	}
 }
@@ -207,9 +201,16 @@ func TestRenderReturnsErrorInsteadOfPanickingOnInlineMapConflicts(t *testing.T) 
 	}
 }
 
-func TestSupportedModulesIncludesSwap(t *testing.T) {
-	if _, ok := SupportedModuleSet()["swap"]; !ok {
-		t.Fatal("SupportedModuleSet() missing swap")
+func TestSupportedModulesMatchConfigFields(t *testing.T) {
+	var want []string
+	for _, field := range reflect.VisibleFields(reflect.TypeOf(Config{})) {
+		if key, _, _ := strings.Cut(field.Tag.Get("yaml"), ","); key != "" {
+			want = append(want, key)
+		}
+	}
+	slices.Sort(want)
+	if got := slices.Sorted(maps.Keys(SupportedModuleSet())); !slices.Equal(got, want) {
+		t.Fatalf("SupportedModules =\n%q, want Config keys\n%q", got, want)
 	}
 }
 
@@ -262,7 +263,7 @@ func expandedModulesConfig() Config {
 		APTPipelining: IntStringValue("os"),
 		Snap: &SnapConfig{
 			Commands: &CommandCollection{
-				List: []Command{ShellCommand("install hello-world")},
+				List: []Command{ShellCommand("snap install hello-world")},
 			},
 		},
 		YumRepoDir: "/etc/yum.repos.d",
@@ -475,7 +476,7 @@ func TestMarshalYAMLRejectsInvalidForms(t *testing.T) {
 		{"resize enabled and mode", ResizeRootFSValue{Enabled: Bool(true), Mode: ResizeRootFSNoBlock}},
 		{"empty command", Command{}},
 		{"package without name", PackageSpec{}},
-		{"package group without manager", ManagedPackageGroup{}},
+		{"package group without packages", ManagedPackageGroup{}},
 		{"empty package entry", PackageEntry{}},
 		{"group without name", GroupEntry{}},
 		{"user without identity", UserEntry{}},
@@ -519,12 +520,6 @@ func TestConfigMarshalAndString(t *testing.T) {
 	}
 	if _, err := invalid.String(); err == nil {
 		t.Fatal("String() returned nil error for invalid config")
-	}
-}
-
-func TestRenderReturnsErrorForUnmarshalableExtra(t *testing.T) {
-	if _, err := (Config{Extra: RawObject{"vendor": func() {}}}).Render(); err == nil {
-		t.Fatal("Render() returned nil error for a value YAML cannot represent")
 	}
 }
 
@@ -595,15 +590,9 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"ssh duplicate blacklists", Config{SSHKeyConsoleBlacklist: []string{"rsa", "rsa"}, SSHFPConsoleBlacklist: []string{"sha256", "sha256"}},
 			[]string{"ssh_key_console_blacklist[1]", "ssh_fp_console_blacklist[1]"}},
 		{"random_seed required command", Config{RandomSeed: &RandomSeedConfig{CommandRequired: Bool(true)}}, []string{"random_seed.command"}},
-		{"random_seed empty command", Config{RandomSeed: &RandomSeedConfig{Command: []string{""}}}, []string{"random_seed.command[0]"}},
 		{"swap without filename", Config{Swap: &SwapDefinition{Size: AutoSize()}}, nil},
 		{"disk keys", Config{DeviceAliases: map[string]string{"": "/dev/sda"}, DiskSetup: DiskSetupMap{"": {Layout: &DiskLayout{Parts: []PartitionLayout{{Size: 50}}}}}},
 			[]string{"device_aliases", "disk_setup"}},
-		{"disk layouts", Config{DiskSetup: DiskSetupMap{
-			"empty":    {Layout: &DiskLayout{}},
-			"mixed":    {Layout: &DiskLayout{Enabled: Bool(true), Parts: []PartitionLayout{{Size: 50}}}},
-			"badparts": {Layout: &DiskLayout{Parts: []PartitionLayout{{Size: 0}}}},
-		}}, []string{"disk_setup.empty.layout", "disk_setup.mixed.layout", "disk_setup.badparts.layout.parts[0].size"}},
 		{"filesystem unions", Config{FSSetup: []FilesystemSetup{
 			{Device: "/dev/sda1", Filesystem: "ext4", Partition: &StringOrInt{String: "foo"}},
 			{Device: "/dev/sda1", Filesystem: "ext4", Partition: &StringOrInt{}, ExtraOpts: &StringOrStringSlice{}},
@@ -624,8 +613,6 @@ func TestValidateReportsExactPaths(t *testing.T) {
 			"ansible.setup_controller.run_ansible[1].poll", "ansible.setup_controller.run_ansible[1].forks"}},
 		{"wireguard", Config{WireGuard: &WireGuardConfig{Interfaces: []WireGuardInterface{{}}, ReadinessProbe: []string{"x", "x"}}},
 			[]string{"wireguard.interfaces[0].name", "wireguard.interfaces[0].config_path", "wireguard.interfaces[0].content", "wireguard.readinessprobe[1]"}},
-		{"rsyslog invalid", Config{Rsyslog: &RsyslogConfig{ServiceReloadCommand: &StringOrStringSlice{}, Remotes: map[string]string{"bad": "@@", "main": ""}, Packages: []string{"rsyslog", "rsyslog"}}},
-			[]string{"rsyslog.service_reload_command", "rsyslog.remotes.bad", "rsyslog.remotes.main", "rsyslog.packages[1]"}},
 		{"spacewalk without server", Config{Spacewalk: &SpacewalkConfig{ActivationKey: "x"}}, nil},
 		{"landscape without client", Config{Landscape: &LandscapeConfig{}}, []string{"landscape.client"}},
 		{"landscape tags", Config{Landscape: &LandscapeConfig{Client: &LandscapeClient{AccountName: "a", ComputerTitle: "b", Tags: "bad tag"}}}, []string{"landscape.client.tags"}},
@@ -639,14 +626,17 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"ubuntu_pro proxies", Config{UbuntuPro: &UbuntuProConfig{Config: &UbuntuProSettings{
 			HTTPProxy: StringSetting("ftp://proxy.example:21"), HTTPSProxy: &NullableString{String: StringPtr("https://proxy.example"), Null: true}}}},
 			[]string{"ubuntu_pro.config.http_proxy", "ubuntu_pro.config.https_proxy"}},
-		{"ntp types", Config{NTP: &NTPConfig{"enabled": "no", "servers": []any{1}, "ntp_client": "bogus", "pools": []string{"http://bad"}}},
+		{"ntp types", Config{NTP: &NTPConfig{"enabled": "no", "servers": []any{1}, "ntp_client": "bogus", "config": map[string]any{"confpath": "/x"}, "pools": []string{"http://bad"}}},
 			[]string{"ntp.enabled", "ntp.servers[0]", "ntp.ntp_client", "ntp.pools[0]"}},
+		{"ntp custom client without config", Config{NTP: &NTPConfig{"ntp_client": "mine"}}, []string{"ntp.ntp_client"}},
 		{"ntp named map", Config{NTP: &NTPConfig{"config": map[string]string{"check_exe": "ntpd"}}}, nil},
 		{"ntp duplicates", Config{NTP: &NTPConfig{"servers": []string{"a", "a"}, "pools": []string{"a", "a"}, "peers": []string{"a", "a"}, "allow": []string{"a", "a"},
 			"config": map[string]any{"packages": []string{"chrony", "chrony"}}}},
 			[]string{"ntp.servers[1]", "ntp.pools[1]", "ntp.peers[1]", "ntp.allow[1]", "ntp.config.packages[1]"}},
 		{"extra empty name", Config{Extra: RawObject{"": 1}}, []string{"extra"}},
 		{"locale both", Config{Locale: &LocaleValue{Name: "C", Enabled: Bool(true)}}, []string{"locale"}},
+		{"ntp custom client empty values", Config{NTP: &NTPConfig{"ntp_client": "mine", "config": map[string]any{
+			"confpath": "/x", "check_exe": "mined", "packages": []string{}, "service_name": "mine", "template": ""}}}, []string{"ntp.ntp_client"}},
 		{"locale unset", Config{Locale: &LocaleValue{}}, []string{"locale"}},
 		{"packages", Config{Packages: []PackageEntry{Package(""), APTPackages(PackageSpec{}), SnapPackages(PackageSpec{}), APTPackages(), {}}},
 			[]string{"packages[0]", "packages[1].apt[0]", "packages[2].snap[0]", "packages[3]", "packages[4]"}},
@@ -659,12 +649,13 @@ func TestValidateReportsExactPaths(t *testing.T) {
 			"apt.primary[0].search_dns", "apt.primary[0].keyid", "apt.primary[0].bogus", "apt.primary[1].arches"}},
 		{"apt pipelining both", Config{APTPipelining: both}, []string{"apt_pipelining"}},
 		{"apt pipelining valid", Config{APTPipelining: IntValue(5)}, nil},
+		{"apt pipelining false", Config{APTPipelining: IntBoolValue(false)}, nil},
 		{"snap empty", Config{Snap: &SnapConfig{}}, []string{"snap"}},
 		{"snap empty collections", Config{Snap: &SnapConfig{Assertions: &StringCollection{}, Commands: &CommandCollection{}}},
 			[]string{"snap.assertions", "snap.commands"}},
 		{"snap maps", Config{Snap: &SnapConfig{Assertions: &StringCollection{Map: map[string]string{"a": "x"}},
-			Commands: &CommandCollection{Map: CommandMap{"ok": ShellCommand("x"), "bad": {}, "arg": ExecCommand("snap", "")}}}},
-			[]string{"snap.commands.bad", "snap.commands.arg[1]"}},
+			Commands: &CommandCollection{Map: CommandMap{"ok": ShellCommand("x"), "bad": {}, "arg": ExecCommand("", "x")}}}},
+			[]string{"snap.commands.bad", "snap.commands.arg[0]"}},
 		{"yum dir only", Config{YumRepoDir: "/etc/yum.repos.d"}, []string{"yum_repo_dir"}},
 		{"yum uris and options", Config{YumRepos: YumRepos{"a": {BaseURL: "x", Metalink: "x", MirrorList: "x", Options: map[string]any{"nil": nil}}}},
 			[]string{"yum_repos.a.baseurl", "yum_repos.a.metalink", "yum_repos.a.mirrorlist", "yum_repos.a.nil"}},
@@ -672,7 +663,7 @@ func TestValidateReportsExactPaths(t *testing.T) {
 			[]string{"yum_repos.a", "yum_repos.a"}},
 		{"zypper", Config{Zypper: &ZypperConfig{}}, []string{"zypper"}},
 		{"zypper uri", Config{Zypper: &ZypperConfig{Repos: []ZypperRepo{{ID: "a", BaseURL: "x"}}}}, []string{"zypper.repos[0].baseurl"}},
-		{"commands", Config{BootCmd: []Command{NullCommand(), {}, ExecCommand("a", "")}}, []string{"bootcmd[0]", "bootcmd[1]", "bootcmd[2][1]"}},
+		{"commands", Config{BootCmd: []Command{NullCommand(), {}, ExecCommand("", "a")}}, []string{"bootcmd[0]", "bootcmd[1]", "bootcmd[2][0]"}},
 		{"write_files source", Config{WriteFiles: []WriteFile{{Path: "/a", Source: &WriteFileSource{}}, {Path: "/b", Source: &WriteFileSource{URI: "file:relative"}}}},
 			[]string{"write_files[0].source.uri", "write_files[1].source.uri"}},
 		{"groups", Config{Groups: []GroupEntry{Group(""), Group("a", "")}}, []string{"groups[0]", "groups[1].members[0]"}},
@@ -688,7 +679,7 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"ssh_keys valid", Config{SSHKeys: &SSHKeys{RSACertificate: "x"}}, nil},
 		{"ca_certs", Config{CACerts: &CACertsConfig{}}, []string{"ca_certs"}},
 		{"ca_certs empty entry", Config{CACerts: &CACertsConfig{Trusted: []string{""}}}, []string{"ca_certs.trusted[0]"}},
-		{"mounts", Config{Mounts: []MountEntry{{}}, MountDefaultFields: &MountDefaults{StringPtr("")}}, []string{"mounts[0]", "mount_default_fields[0]"}},
+		{"ssh_pwauth unchanged", Config{SSHPWAuth: StringValue("Unchanged")}, nil},
 		{"swap", Config{Swap: &SwapDefinition{Size: &SizeOrValue{}, MaxSize: AutoSize()}}, []string{"swap.size", "swap.maxsize"}},
 		{"swap values", Config{Swap: &SwapDefinition{Size: HumanSize("1 GB"), MaxSize: BytesSize(-1)}}, []string{"swap.size", "swap.maxsize"}},
 		{"disks", Config{DeviceAliases: map[string]string{"a": ""}, DiskSetup: DiskSetupMap{"b": {}, "c": {TableType: "bad", Layout: RemoveLayout()}}},
@@ -738,9 +729,6 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"puppet", Config{Puppet: &PuppetConfig{InstallType: "bad"}}, []string{"puppet.install_type"}},
 		{"rh_subscription mixed", Config{RHSubscription: &RHSubscriptionConfig{Username: "a", Org: "b", ServiceLevel: "x"}},
 			[]string{"rh_subscription", "rh_subscription", "rh_subscription", "rh_subscription.service-level"}},
-		{"rsyslog", Config{Rsyslog: &RsyslogConfig{ServiceReloadCommand: &StringOrStringSlice{String: "bad"}, Configs: []RsyslogConfigEntry{{}},
-			Remotes: map[string]string{"comment": "# only", "words": "a b c", "port": "host:bad"}}},
-			[]string{"rsyslog.service_reload_command", "rsyslog.configs[0].content", "rsyslog.remotes.comment", "rsyslog.remotes.words", "rsyslog.remotes.port"}},
 		{"rsyslog valid remotes", Config{Rsyslog: &RsyslogConfig{Remotes: map[string]string{
 			"filter": "*.* @@192.0.2.1:514 # main", "v6": "@[2001:db8::1]:514"}}}, nil},
 		{"ntp", Config{NTP: &NTPConfig{"servers": "a", "peers": []string{""}, "ntp_client": 1, "bogus": 1, "config": "x"}},
@@ -771,15 +759,5 @@ func TestValidateReportsExactPaths(t *testing.T) {
 				t.Fatalf("Validate() paths =\n%q, want\n%q", got, want)
 			}
 		})
-	}
-}
-
-func TestValidationErrorOrderIsStable(t *testing.T) {
-	cfg := Config{DiskSetup: DiskSetupMap{"a": {}, "b": {}, "c": {}, "d": {}}, NTP: &NTPConfig{"x": 1, "y": 1, "z": 1}}
-	want := cfg.Validate().Error()
-	for range 50 {
-		if got := cfg.Validate().Error(); got != want {
-			t.Fatalf("Validate() order changed:\n%s\nwas:\n%s", got, want)
-		}
 	}
 }

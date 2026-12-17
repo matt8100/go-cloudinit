@@ -3,10 +3,12 @@ package cloudinit
 import (
 	"errors"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -168,6 +170,86 @@ var awkwardStrings = []string{
 	"\n[Unit]\nDescription=x\n", "\n# comment\n", "  lead\nx\n", "\n\n", "\ttab\nx", "trailing \nx\n\n", "a\r\nb\r\n",
 	"=", "<<", "~", "null", "yes", "0644", "1_000", "0b1", "0x1F", "0x_", "1:30", "1.", ".5", "-.5", ".9_", "1e3", ".inf", ".nan",
 	"2024-01-02", "2024-13-45", "2001-12-14 21:59:43.10 -5", "- x", "a: b", "# x", "é\u2028\nx", "",
+}
+
+func TestRenderedStringsRoundTrip(t *testing.T) {
+	cfg := Config{
+		RunCmd:     []Command{ExecCommand(append([]string{"test"}, awkwardStrings...)...)},
+		WriteFiles: []WriteFile{{Path: "/x", Content: awkwardStrings[0]}},
+		Extra:      RawObject{"vendor": map[string]any{"list": []any{[]any{awkwardStrings[1]}}, "<<": map[string]any{"=": "<<"}}},
+	}
+	type document struct {
+		RunCmd     [][]string `yaml:"runcmd"`
+		WriteFiles []struct{ Content string }
+		Vendor     yaml.Node
+	}
+	check := func(t *testing.T, out []byte, got document) {
+		t.Helper()
+		if len(got.RunCmd) != 1 || !slices.Equal(got.RunCmd[0][1:], awkwardStrings) {
+			t.Errorf("runcmd = %q, want %q\n%s", got.RunCmd, awkwardStrings, out)
+		}
+		for _, plain := range []string{"- =\n", "- <<\n", "- 2024-13-45\n", "- 2001-12-14", "<<:", "=:", "!!"} {
+			if strings.Contains(string(out), plain) {
+				t.Errorf("output contains unquoted %q, which YAML 1.1 does not read as a string\n%s", plain, out)
+			}
+		}
+	}
+
+	rendered, err := cfg.Render()
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	var got document
+	if err := yaml.Unmarshal(rendered, &got); err != nil {
+		t.Fatalf("rendered YAML failed to parse: %v\n%s", err, rendered)
+	}
+	check(t, rendered, got)
+
+	embedded, err := yaml.Marshal(map[string]any{"items": []any{cfg}})
+	if err != nil {
+		t.Fatalf("Marshal() error = %v", err)
+	}
+	var outer struct{ Items []document }
+	if err := yaml.Unmarshal(embedded, &outer); err != nil || len(outer.Items) != 1 {
+		t.Fatalf("embedded YAML failed to parse: %v\n%s", err, embedded)
+	}
+	check(t, embedded, outer.Items[0])
+}
+
+func TestUntypedValuesRender(t *testing.T) {
+	var vendor yaml.Node
+	if err := yaml.Unmarshal([]byte("base: &b {x: 1}\nuse:\n    <<: *b\n    y: 2\nlist:\n    <<: [{z: 1}, *b]\nstrings: ['yes', '12:30', 'a, b']\nplain: yes\ntime: 12:30\n"), &vendor); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		value any
+		want  string
+	}{
+		{float64(1000000), "1000000"},
+		{float64(-3e9), "-3000000000"},
+		{2.5e6, "2500000"},
+		{1e-5, "1.0e-05"},
+		{1e100, "1.0e+100"},
+		{1.25e-7, "1.25e-07"},
+		{0.5, "0.5"},
+		{time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), "2024-01-02T03:04:05Z"},
+		{math.Inf(1), ".inf"},
+		{"{{ ds['a'][\"b\"] }}.example", "|-\n    {{ ds['a'][\"b\"] }}.example"},
+		{"{% if v1.region == 'us' %}x{% endif %}", "|-\n    {% if v1.region == 'us' %}x{% endif %}"},
+		{[]any{[]string{"{{ ds['a'] }}"}}, "- - |-\n        {{ ds['a'] }}"},
+		{" {{ ds['a'] }}", `" {{ ds['a'] }}"`},
+		{"'a'", "'''a'''"},
+		{vendor.Content[0], "base: &b {x: 1}\n    use:\n        <<: *b\n        y: 2\n    list:\n        <<: [{z: 1}, *b]\n    strings: ['yes', '12:30', 'a, b']\n    plain: yes\n    time: 12:30"},
+	}
+	for _, tt := range tests {
+		rendered, err := Config{Extra: RawObject{"v": tt.value}}.Render()
+		if err != nil {
+			t.Fatalf("Render() error = %v", err)
+		}
+		if got := strings.TrimPrefix(TrimmedYAML(rendered), Header+"v:"); strings.TrimSpace(got) != tt.want {
+			t.Errorf("Render() value = %q, want %q", strings.TrimSpace(got), tt.want)
+		}
+	}
 }
 
 func TestValidationErrorOrderIsStable(t *testing.T) {
@@ -520,6 +602,16 @@ func TestConfigMarshalAndString(t *testing.T) {
 	}
 	if _, err := invalid.String(); err == nil {
 		t.Fatal("String() returned nil error for invalid config")
+	}
+}
+
+func TestUnmarshalableExtraReturnsErrorInsteadOfPanicking(t *testing.T) {
+	cfg := Config{Extra: RawObject{"vendor": func() {}}}
+	if _, err := cfg.Render(); err == nil {
+		t.Fatal("Render() returned nil error for a value YAML cannot represent")
+	}
+	if _, err := yaml.Marshal(map[string]any{"user_data": cfg}); err == nil {
+		t.Fatal("Marshal() returned nil error for a value YAML cannot represent")
 	}
 }
 

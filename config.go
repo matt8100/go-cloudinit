@@ -180,6 +180,7 @@ type Config struct {
 	WireGuard      *WireGuardConfig      `yaml:"wireguard,omitempty"`
 
 	// Extra holds vendor-specific top-level cloud-config keys. Keys must not
-	// duplicate modules supported directly by Config.
+	// duplicate modules supported directly by Config. Values must not contain
+	// themselves: encoding a cyclic value overflows the stack.
 	Extra RawObject `yaml:",inline,omitempty"`
 }

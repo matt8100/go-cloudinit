@@ -160,61 +160,6 @@ func TestConfigRenderExtensionsAndExplicitEmptyDisableRootOpts(t *testing.T) {
 	}
 }
 
-func TestConfigExtraRejectsSupportedModuleNames(t *testing.T) {
-	err := (Config{Extra: RawObject{"hostname": "vendor-host"}}).Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for extension colliding with a supported module")
-	}
-	if !strings.Contains(err.Error(), "extra.hostname") {
-		t.Fatalf("expected collision error path, got %v", err)
-	}
-}
-
-func TestValidateReportsFieldPaths(t *testing.T) {
-	cfg := Config{
-		ManageEtcHosts: &ManageEtcHostsValue{Mode: "invalid"},
-		WriteFiles: []WriteFile{
-			{
-				Encoding: "rot13",
-			},
-		},
-		Users: []UserEntry{
-			{
-				Name:              "alice",
-				SSHRedirectUser:   Bool(true),
-				SSHAuthorizedKeys: []string{"ssh-ed25519 AAAA alice@example"},
-			},
-		},
-		PhoneHome: &PhoneHomeConfig{
-			URL: "not-a-url",
-			Post: &PhoneHomePost{
-				Fields: []PhoneHomeField{"bad_field"},
-			},
-		},
-		PowerState: &PowerState{},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid config")
-	}
-
-	message := err.Error()
-	for _, needle := range []string{
-		"manage_etc_hosts",
-		"write_files[0].path",
-		"write_files[0].encoding",
-		"users[0].ssh_authorized_keys",
-		"phone_home.url",
-		"phone_home.post[0]",
-		"power_state.mode",
-	} {
-		if !strings.Contains(message, needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, message)
-		}
-	}
-}
-
 func TestMountEntryMarshalYAMLPreservesEmptyOptionalColumns(t *testing.T) {
 	value, err := MountEntry{
 		Spec:    "ephemeral0",
@@ -241,247 +186,6 @@ func TestMountEntryMarshalYAMLPreservesEmptyOptionalColumns(t *testing.T) {
 	}
 }
 
-func TestUnionWrapperMarshalYAMLRejectsZeroValues(t *testing.T) {
-	if _, err := (StringOrStringSlice{}).MarshalYAML(); err == nil {
-		t.Fatal("StringOrStringSlice.MarshalYAML() returned nil error for zero value")
-	}
-	if _, err := (StringOrInt{}).MarshalYAML(); err == nil {
-		t.Fatal("StringOrInt.MarshalYAML() returned nil error for zero value")
-	}
-	if _, err := (BoolOrStringDeprecated{}).MarshalYAML(); err == nil {
-		t.Fatal("BoolOrStringDeprecated.MarshalYAML() returned nil error for zero value")
-	}
-}
-
-func TestValidateAcceptsFileURIs(t *testing.T) {
-	cfg := Config{
-		WriteFiles: []WriteFile{
-			{
-				Path: "/etc/example.txt",
-				Source: &WriteFileSource{
-					URI: "file:///var/lib/cloud/source.txt",
-				},
-			},
-		},
-	}
-
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-}
-
-func TestValidateRejectsEmptyAPTConfig(t *testing.T) {
-	cfg := Config{
-		APT: &APTConfig{},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for empty apt config")
-	}
-	if !strings.Contains(err.Error(), "apt") {
-		t.Fatalf("expected validation error to mention apt\n%s", err)
-	}
-}
-
-func TestValidateRejectsSnapCollectionsWithBothForms(t *testing.T) {
-	cfg := Config{
-		Snap: &SnapConfig{
-			Assertions: &StringCollection{
-				List: []string{"assertion"},
-				Map:  map[string]string{"a": "assertion"},
-			},
-			Commands: &CommandCollection{
-				List: []Command{ShellCommand("install hello-world")},
-				Map:  CommandMap{"cmd": ShellCommand("remove hello-world")},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for snap collections with both forms")
-	}
-	for _, needle := range []string{"snap.assertions", "snap.commands"} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsDuplicateSnapAssertions(t *testing.T) {
-	cfg := Config{
-		Snap: &SnapConfig{
-			Assertions: &StringCollection{
-				List: []string{"assertion", "assertion"},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for duplicate snap assertions")
-	}
-	if !strings.Contains(err.Error(), "snap.assertions[1]") {
-		t.Fatalf("expected validation error to mention snap.assertions[1]\n%s", err)
-	}
-}
-
-func TestValidateRejectsInvalidAPTMirrorConfig(t *testing.T) {
-	cfg := Config{
-		APT: &APTConfig{
-			Primary: []APTMirrorConfig{
-				{"uri": 1},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid apt mirror config")
-	}
-	for _, needle := range []string{
-		"apt.primary[0].arches",
-		"apt.primary[0].uri",
-	} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsDuplicateAPTDisableSuites(t *testing.T) {
-	cfg := Config{
-		APT: &APTConfig{
-			DisableSuites: []string{"updates", "updates"},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for duplicate apt.disable_suites entries")
-	}
-	if !strings.Contains(err.Error(), "apt.disable_suites[1]") {
-		t.Fatalf("expected validation error to mention apt.disable_suites[1]\n%s", err)
-	}
-}
-
-func TestValidateRejectsInvalidAPTMapKeys(t *testing.T) {
-	cfg := Config{
-		APT: &APTConfig{
-			DebconfSelections: map[string]string{
-				"": "debconf data",
-			},
-			Sources: map[string]APTSource{
-				"": {Source: "deb https://apt.example.com stable main"},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid apt map keys")
-	}
-	for _, needle := range []string{"apt.debconf_selections", "apt.sources"} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateAcceptsPathBasedAbsoluteURI(t *testing.T) {
-	cfg := Config{
-		APT: &APTConfig{
-			Primary: []APTMirrorConfig{
-				{
-					"arches": []string{"default"},
-					"uri":    "mirror+file:///etc/apt/mirrors/ubuntu.list",
-				},
-			},
-		},
-	}
-
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-}
-
-func TestValidateRejectsInlineMapKeyConflicts(t *testing.T) {
-	cfg := Config{
-		YumRepos: YumRepos{
-			"epel": {
-				BaseURL: "https://yum.example.com/epel",
-				Options: map[string]any{"enabled": "yes"},
-			},
-		},
-		Zypper: &ZypperConfig{
-			Repos: []ZypperRepo{
-				{
-					ID:      "base",
-					BaseURL: "https://zypper.example.com/base",
-					Options: map[string]any{"id": "shadow"},
-				},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for inline map key conflicts")
-	}
-	for _, needle := range []string{
-		"yum_repos.epel.enabled",
-		"zypper.repos[0].id",
-	} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsNonScalarYumRepoOption(t *testing.T) {
-	cfg := Config{
-		YumRepos: YumRepos{
-			"epel": {
-				BaseURL: "https://yum.example.com/epel",
-				Options: map[string]any{"gpgcheck": []int{1}},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for non-scalar yum repo option")
-	}
-	if !strings.Contains(err.Error(), "yum_repos.epel.gpgcheck") {
-		t.Fatalf("expected validation error to mention yum_repos.epel.gpgcheck\n%s", err)
-	}
-}
-
-func TestValidateRejectsInvalidYumRepoNames(t *testing.T) {
-	cfg := Config{
-		YumRepos: YumRepos{
-			"": {
-				BaseURL: "https://yum.example.com/empty",
-			},
-			"epel": {
-				BaseURL: "https://yum.example.com/epel",
-				Options: map[string]any{"bad-opt": true},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid yum repo names")
-	}
-	for _, needle := range []string{"yum_repos", "yum_repos.epel.bad-opt"} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
 func TestRenderReturnsErrorInsteadOfPanickingOnInlineMapConflicts(t *testing.T) {
 	cfg := Config{
 		YumRepos: YumRepos{
@@ -503,774 +207,9 @@ func TestRenderReturnsErrorInsteadOfPanickingOnInlineMapConflicts(t *testing.T) 
 	}
 }
 
-func TestValidateRejectsEmptyAPKRepos(t *testing.T) {
-	cfg := Config{
-		APKRepos: &APKReposConfig{},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for empty apk_repos")
-	}
-	if !strings.Contains(err.Error(), "apk_repos") {
-		t.Fatalf("expected validation error to mention apk_repos\n%s", err)
-	}
-}
-
-func TestValidateRejectsReferenceUserWithAdditionalFields(t *testing.T) {
-	cfg := Config{
-		Users: []UserEntry{
-			{
-				Reference: "default",
-				Groups:    []string{"sudo"},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid reference user")
-	}
-	if !strings.Contains(err.Error(), "users[0]") {
-		t.Fatalf("expected validation error to mention users[0]\n%s", err)
-	}
-}
-
-func TestValidateRejectsSSHSettingsWithoutHomeDirectory(t *testing.T) {
-	cfg := Config{
-		Users: []UserEntry{
-			{
-				Name:              "alice",
-				NoCreateHome:      Bool(true),
-				SSHAuthorizedKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample alice@example"},
-			},
-			{
-				Name:        "daemon",
-				System:      Bool(true),
-				SSHImportID: []string{"gh:alice"},
-			},
-			{
-				Name:            "redirect",
-				NoCreateHome:    Bool(true),
-				SSHRedirectUser: Bool(true),
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for SSH settings without a home directory")
-	}
-	for _, needle := range []string{
-		"users[0].ssh_authorized_keys",
-		"users[1].ssh_import_id",
-		"users[2].ssh_redirect_user",
-	} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsUserWithNameAndSnapUser(t *testing.T) {
-	cfg := Config{
-		Users: []UserEntry{
-			{
-				Name:     "alice",
-				SnapUser: "alice-snap",
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for conflicting user identity fields")
-	}
-	if !strings.Contains(err.Error(), "users[0]") {
-		t.Fatalf("expected validation error to mention users[0]\n%s", err)
-	}
-}
-
-func TestUserEntryMarshalYAMLRejectsConflictingIdentityFields(t *testing.T) {
-	_, err := UserEntry{Name: "alice", SnapUser: "alice-snap"}.MarshalYAML()
-	if err == nil {
-		t.Fatal("MarshalYAML() returned nil error for conflicting user identity fields")
-	}
-}
-
-func TestUserEntryMarshalYAMLRejectsReferenceWithAdditionalFields(t *testing.T) {
-	_, err := UserEntry{Reference: "default", Groups: []string{"sudo"}}.MarshalYAML()
-	if err == nil {
-		t.Fatal("MarshalYAML() returned nil error for reference user with additional fields")
-	}
-}
-
-func TestValidateRequiresManageResolvConfTrue(t *testing.T) {
-	cfg := Config{
-		ManageResolvConf: Bool(false),
-		ResolvConf: &ResolvConfConfig{
-			Nameservers: []string{"1.1.1.1"},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error when manage_resolv_conf is false")
-	}
-	if !strings.Contains(err.Error(), "manage_resolv_conf") {
-		t.Fatalf("expected validation error to mention manage_resolv_conf\n%s", err)
-	}
-}
-
-func TestValidateRejectsDuplicateSSHConsoleBlacklists(t *testing.T) {
-	cfg := Config{
-		SSHKeyConsoleBlacklist: []string{"rsa", "rsa"},
-		SSHFPConsoleBlacklist:  []string{"sha256", "sha256"},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for duplicate SSH console blacklist entries")
-	}
-	for _, needle := range []string{
-		"ssh_key_console_blacklist[1]",
-		"ssh_fp_console_blacklist[1]",
-	} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsRandomSeedCommandRequiredWithoutCommand(t *testing.T) {
-	cfg := Config{
-		RandomSeed: &RandomSeedConfig{
-			CommandRequired: Bool(true),
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error when random_seed.command_required is true without command")
-	}
-	if !strings.Contains(err.Error(), "random_seed.command") {
-		t.Fatalf("expected validation error to mention random_seed.command\n%s", err)
-	}
-}
-
-func TestValidateRejectsRandomSeedCommandWithEmptyExecutable(t *testing.T) {
-	cfg := Config{
-		RandomSeed: &RandomSeedConfig{
-			Command: []string{""},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for empty random_seed.command entry")
-	}
-	if !strings.Contains(err.Error(), "random_seed.command[0]") {
-		t.Fatalf("expected validation error to mention random_seed.command[0]\n%s", err)
-	}
-}
-
-func TestValidateAllowsSwapWithoutFilename(t *testing.T) {
-	cfg := Config{
-		Swap: &SwapDefinition{
-			Size: AutoSize(),
-		},
-	}
-
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-}
-
-func TestValidateRejectsInvalidFSSetupPartitionString(t *testing.T) {
-	cfg := Config{
-		FSSetup: []FilesystemSetup{
-			{
-				Filesystem: "ext4",
-				Device:     "/dev/sda1",
-				Partition:  &StringOrInt{String: "foo"},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid fs_setup partition")
-	}
-	if !strings.Contains(err.Error(), "fs_setup[0].partition") {
-		t.Fatalf("expected validation error to mention fs_setup[0].partition\n%s", err)
-	}
-}
-
-func TestValidateAllowsCmdOnlyFSSetup(t *testing.T) {
-	cfg := Config{
-		FSSetup: []FilesystemSetup{
-			{
-				Device: "/dev/sda1",
-				Cmd: &StringOrStringSlice{
-					String: "mkfs.custom %(device)s",
-				},
-			},
-		},
-	}
-
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-}
-
-func TestValidateRejectsInvalidDiskLayoutInvariants(t *testing.T) {
-	cfg := Config{
-		DiskSetup: DiskSetupMap{
-			"empty": {
-				Layout: &DiskLayout{},
-			},
-			"mixed": {
-				Layout: &DiskLayout{
-					Enabled: Bool(true),
-					Parts:   []PartitionLayout{{Size: 50}},
-				},
-			},
-			"badparts": {
-				Layout: &DiskLayout{
-					Parts: []PartitionLayout{{Size: 0}},
-				},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid disk layouts")
-	}
-	for _, needle := range []string{
-		"disk_setup.empty.layout",
-		"disk_setup.mixed.layout",
-		"disk_setup.badparts.layout.parts[0].size",
-	} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsEmptyDeviceAliasAndDiskSetupKeys(t *testing.T) {
-	cfg := Config{
-		DeviceAliases: map[string]string{
-			"": "/dev/sda",
-		},
-		DiskSetup: DiskSetupMap{
-			"": {
-				Layout: &DiskLayout{
-					Parts: []PartitionLayout{{Size: 50}},
-				},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for empty device_aliases or disk_setup keys")
-	}
-	for _, needle := range []string{"device_aliases", "disk_setup"} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsEmptyUnionWrappers(t *testing.T) {
-	cfg := Config{
-		FSSetup: []FilesystemSetup{
-			{
-				Filesystem: "ext4",
-				Device:     "/dev/sda1",
-				Partition:  &StringOrInt{},
-				ExtraOpts:  &StringOrStringSlice{},
-			},
-		},
-		GrubDpkg: &GrubDpkgConfig{
-			GrubPCInstallDevicesEmpty: &BoolOrStringDeprecated{},
-		},
-		Rsyslog: &RsyslogConfig{
-			ServiceReloadCommand: &StringOrStringSlice{},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for empty union wrappers")
-	}
-	for _, needle := range []string{
-		"fs_setup[0].partition",
-		"fs_setup[0].extra_opts",
-		"grub_dpkg.grub-pc/install_devices_empty",
-		"rsyslog.service_reload_command",
-	} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsAnsibleMissingRuntimeRequiredKeys(t *testing.T) {
-	cfg := Config{
-		Ansible: &AnsibleConfig{},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for ansible config missing runtime-required keys")
-	}
-	for _, needle := range []string{"ansible.install_method", "ansible.package_name"} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsIncompleteAnsibleSetupControllerRun(t *testing.T) {
-	cfg := Config{
-		Ansible: &AnsibleConfig{
-			InstallMethod: AnsibleInstallMethodPip,
-			PackageName:   "ansible",
-			SetupController: &AnsibleSetupController{
-				RunAnsible: []AnsibleRun{{ModuleName: "ping"}},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for incomplete ansible setup_controller run")
-	}
-	for _, needle := range []string{
-		"ansible.setup_controller.run_ansible[0].playbook_dir",
-		"ansible.setup_controller.run_ansible[0].playbook_name",
-	} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsNegativeAnsibleRunNumericOptions(t *testing.T) {
-	cfg := Config{
-		Ansible: &AnsibleConfig{
-			InstallMethod: AnsibleInstallMethodDistro,
-			PackageName:   "ansible",
-			SetupController: &AnsibleSetupController{
-				RunAnsible: []AnsibleRun{
-					{
-						PlaybookDir:  "/srv/ansible",
-						PlaybookName: "site.yml",
-						Timeout:      Int(-1),
-						Background:   Int(-1),
-						Poll:         Int(-1),
-						Forks:        Int(-1),
-					},
-				},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for negative ansible numeric options")
-	}
-	for _, needle := range []string{
-		"ansible.setup_controller.run_ansible[0].timeout",
-		"ansible.setup_controller.run_ansible[0].background",
-		"ansible.setup_controller.run_ansible[0].poll",
-		"ansible.setup_controller.run_ansible[0].forks",
-	} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsDuplicateWireGuardReadinessProbeEntries(t *testing.T) {
-	cfg := Config{
-		WireGuard: &WireGuardConfig{
-			Interfaces: []WireGuardInterface{
-				{
-					Name:       "wg0",
-					ConfigPath: "/etc/wireguard/wg0.conf",
-					Content:    "[Interface]\nPrivateKey = abc\n",
-				},
-			},
-			ReadinessProbe: []string{"ping -c1 192.0.2.1", "ping -c1 192.0.2.1"},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for duplicate wireguard readinessprobe entries")
-	}
-	if !strings.Contains(err.Error(), "wireguard.readinessprobe[1]") {
-		t.Fatalf("expected validation error to mention wireguard.readinessprobe[1]\n%s", err)
-	}
-}
-
-func TestValidateRejectsWireGuardInterfaceMissingRequiredKeys(t *testing.T) {
-	cfg := Config{
-		WireGuard: &WireGuardConfig{
-			Interfaces: []WireGuardInterface{
-				{Name: "wg0", Content: "[Interface]\nPrivateKey = abc\n"},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for incomplete wireguard interface")
-	}
-	if !strings.Contains(err.Error(), "wireguard.interfaces[0].config_path") {
-		t.Fatalf("expected validation error to mention wireguard.interfaces[0].config_path\n%s", err)
-	}
-}
-
-func TestValidateRejectsInvalidRsyslogRemote(t *testing.T) {
-	cfg := Config{
-		Rsyslog: &RsyslogConfig{
-			Remotes: map[string]string{"bad": "@@"},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid rsyslog remote")
-	}
-	if !strings.Contains(err.Error(), "rsyslog.remotes.bad") {
-		t.Fatalf("expected validation error to mention rsyslog.remotes.bad\n%s", err)
-	}
-}
-
-func TestValidateRejectsEmptyRsyslogRemote(t *testing.T) {
-	cfg := Config{
-		Rsyslog: &RsyslogConfig{
-			Remotes: map[string]string{"main": ""},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for empty rsyslog remote")
-	}
-	if !strings.Contains(err.Error(), "rsyslog.remotes.main") {
-		t.Fatalf("expected validation error to mention rsyslog.remotes.main\n%s", err)
-	}
-}
-
-func TestValidateRejectsDuplicateRsyslogPackages(t *testing.T) {
-	cfg := Config{
-		Rsyslog: &RsyslogConfig{
-			Packages: []string{"rsyslog", "rsyslog"},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for duplicate rsyslog.packages entries")
-	}
-	if !strings.Contains(err.Error(), "rsyslog.packages[1]") {
-		t.Fatalf("expected validation error to mention rsyslog.packages[1]\n%s", err)
-	}
-}
-
-func TestValidateAcceptsSpacewalkWithoutServer(t *testing.T) {
-	cfg := Config{
-		Spacewalk: &SpacewalkConfig{
-			ActivationKey: "activation-key",
-		},
-	}
-
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-}
-
-func TestValidateRejectsInvalidLandscapeTags(t *testing.T) {
-	cfg := Config{
-		Landscape: &LandscapeConfig{
-			Client: &LandscapeClient{
-				AccountName:   "account",
-				ComputerTitle: "instance-1",
-				Tags:          "bad tag",
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid landscape tags")
-	}
-	if !strings.Contains(err.Error(), "landscape.client.tags") {
-		t.Fatalf("expected validation error to mention landscape.client.tags\n%s", err)
-	}
-}
-
-func TestValidateRejectsDuplicateChefDirectories(t *testing.T) {
-	cfg := Config{
-		Chef: &ChefConfig{
-			ServerURL:      "https://chef.example.com",
-			ValidationName: "chef-validator",
-			Directories:    []string{"/etc/chef", "/etc/chef"},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for duplicate chef.directories entries")
-	}
-	if !strings.Contains(err.Error(), "chef.directories[1]") {
-		t.Fatalf("expected validation error to mention chef.directories[1]\n%s", err)
-	}
-}
-
-func TestValidateAcceptsRepoOnlyRHSubscription(t *testing.T) {
-	cfg := Config{
-		RHSubscription: &RHSubscriptionConfig{
-			EnableRepo: []string{"rhel-9-baseos-rpms"},
-		},
-	}
-
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-}
-
-func TestValidateRejectsLXDMTUBelowMinusOne(t *testing.T) {
-	cfg := Config{
-		LXD: &LXDConfig{
-			Bridge: &LXDBridge{
-				Mode: LXDBridgeModeNew,
-				MTU:  Int(-2),
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid lxd bridge mtu")
-	}
-	if !strings.Contains(err.Error(), "lxd.bridge.mtu") {
-		t.Fatalf("expected validation error to mention lxd.bridge.mtu\n%s", err)
-	}
-}
-
-func TestValidateRejectsNonScalarMCollectiveConfExtra(t *testing.T) {
-	cfg := Config{
-		MCollective: &MCollectiveConfig{
-			Conf: &MCollectiveConf{
-				PublicCert: "cert",
-				Extra:      RawObject{"foo": []string{"bar"}},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for non-scalar mcollective.conf extra")
-	}
-	if !strings.Contains(err.Error(), "mcollective.conf.foo") {
-		t.Fatalf("expected validation error to mention mcollective.conf.foo\n%s", err)
-	}
-}
-
-func TestValidateRejectsNonHTTPUbuntuProProxy(t *testing.T) {
-	cfg := Config{
-		UbuntuPro: &UbuntuProConfig{
-			Config: &UbuntuProSettings{
-				HTTPProxy: StringSetting("ftp://proxy.example:21"),
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid ubuntu pro proxy scheme")
-	}
-	if !strings.Contains(err.Error(), "ubuntu_pro.config.http_proxy") {
-		t.Fatalf("expected validation error to mention ubuntu_pro.config.http_proxy\n%s", err)
-	}
-}
-
-func TestValidateRejectsIncompleteChefConfig(t *testing.T) {
-	cfg := Config{
-		Chef: &ChefConfig{
-			InstallType: ChefInstallTypeOmnibus,
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for incomplete chef config")
-	}
-	for _, needle := range []string{"chef.server_url", "chef.validation_name"} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
 func TestSupportedModulesIncludesSwap(t *testing.T) {
 	if _, ok := SupportedModuleSet()["swap"]; !ok {
 		t.Fatal("SupportedModuleSet() missing swap")
-	}
-}
-
-func TestValidateRejectsInvalidHotplugWhenValue(t *testing.T) {
-	cfg := Config{
-		Updates: &HotplugUpdates{
-			Network: &HotplugNetworkConfig{When: []string{"bogus"}},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid updates.network.when value")
-	}
-	if !strings.Contains(err.Error(), "updates.network.when[0]") {
-		t.Fatalf("expected validation error to mention updates.network.when[0]\n%s", err)
-	}
-}
-
-func TestValidateRejectsInvalidNTPConfig(t *testing.T) {
-	cfg := Config{
-		NTP: &NTPConfig{
-			"enabled": "no",
-			"servers": []any{1},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid ntp config")
-	}
-	for _, needle := range []string{
-		"ntp.enabled",
-		"ntp.servers[0]",
-	} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateAcceptsNamedMapTypesForNTPConfig(t *testing.T) {
-	cfg := Config{
-		NTP: &NTPConfig{
-			"config": map[string]string{
-				"check_exe": "ntpd",
-			},
-		},
-	}
-
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-}
-
-func TestValidateRejectsUnsupportedNTPClient(t *testing.T) {
-	cfg := Config{
-		NTP: &NTPConfig{
-			"ntp_client": "bogus",
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for unsupported ntp_client")
-	}
-	if !strings.Contains(err.Error(), "ntp.ntp_client") {
-		t.Fatalf("expected validation error to mention ntp.ntp_client\n%s", err)
-	}
-}
-
-func TestValidateRejectsInvalidNTPHostname(t *testing.T) {
-	cfg := Config{
-		NTP: &NTPConfig{
-			"servers": []string{"http://bad"},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid ntp hostname")
-	}
-	if !strings.Contains(err.Error(), "ntp.servers[0]") {
-		t.Fatalf("expected validation error to mention ntp.servers[0]\n%s", err)
-	}
-}
-
-func TestValidateRejectsDuplicateNTPStringArrays(t *testing.T) {
-	cfg := Config{
-		NTP: &NTPConfig{
-			"servers": []string{"ntp.example.com", "ntp.example.com"},
-			"pools":   []string{"pool.example.com", "pool.example.com"},
-			"peers":   []string{"peer.example.com", "peer.example.com"},
-			"allow":   []string{"192.0.2.0/24", "192.0.2.0/24"},
-			"config": map[string]any{
-				"packages": []string{"chrony", "chrony"},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for duplicate NTP string-array entries")
-	}
-	for _, needle := range []string{
-		"ntp.servers[1]",
-		"ntp.pools[1]",
-		"ntp.peers[1]",
-		"ntp.allow[1]",
-		"ntp.config.packages[1]",
-	} {
-		if !strings.Contains(err.Error(), needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, err)
-		}
-	}
-}
-
-func TestValidateRejectsConflictingUbuntuProNullableString(t *testing.T) {
-	proxy := "https://proxy.example"
-	cfg := Config{
-		UbuntuPro: &UbuntuProConfig{
-			Config: &UbuntuProSettings{
-				HTTPProxy: &NullableString{String: &proxy, Null: true},
-			},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for conflicting ubuntu pro nullable string")
-	}
-	if !strings.Contains(err.Error(), "ubuntu_pro.config.http_proxy") {
-		t.Fatalf("expected validation error to mention ubuntu_pro.config.http_proxy\n%s", err)
-	}
-}
-
-func TestValidateRejectsConflictingNullCommand(t *testing.T) {
-	cfg := Config{
-		RunCmd: []Command{
-			{Null: true, String: "echo hi"},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for conflicting null command")
-	}
-	if !strings.Contains(err.Error(), "runcmd[0]") {
-		t.Fatalf("expected validation error to mention runcmd[0]\n%s", err)
 	}
 }
 
@@ -1304,8 +243,8 @@ func TestUnionRenderers(t *testing.T) {
 	}
 }
 
-func TestAdditionalModulesRenderAndValidate(t *testing.T) {
-	cfg := Config{
+func expandedModulesConfig() Config {
+	return Config{
 		APT: &APTConfig{
 			PreserveSourcesList: Bool(true),
 			Sources: map[string]APTSource{
@@ -1428,8 +367,10 @@ func TestAdditionalModulesRenderAndValidate(t *testing.T) {
 			},
 		},
 	}
+}
 
-	rendered, err := cfg.Render()
+func TestAdditionalModulesRenderAndValidate(t *testing.T) {
+	rendered, err := expandedModulesConfig().Render()
 	if err != nil {
 		t.Fatalf("Render() error = %v", err)
 	}
@@ -1450,63 +391,6 @@ func TestAdditionalModulesRenderAndValidate(t *testing.T) {
 	} {
 		if !strings.Contains(string(rendered), needle) {
 			t.Fatalf("rendered config missing %q\n%s", needle, rendered)
-		}
-	}
-}
-
-func TestAdditionalModuleValidationErrors(t *testing.T) {
-	cfg := Config{
-		APKRepos: &APKReposConfig{
-			AlpineRepo: &AlpineRepo{},
-		},
-		APTPipelining: IntStringValue("invalid"),
-		YumRepos: YumRepos{
-			"bad": {},
-		},
-		Zypper: &ZypperConfig{
-			Repos: []ZypperRepo{{}},
-		},
-		ManageResolvConf: nil,
-		ResolvConf:       &ResolvConfConfig{},
-		Drivers: &UbuntuDriversConfig{
-			Nvidia: &NVIDIADrivers{},
-		},
-		Autoinstall: &UbuntuAutoinstallConfig{},
-		Ansible: &AnsibleConfig{
-			Pull: &AnsiblePull{
-				URL: "https://git.example.com/ops.git",
-			},
-		},
-		Landscape: &LandscapeConfig{},
-		WireGuard: &WireGuardConfig{
-			Interfaces: []WireGuardInterface{{}},
-		},
-	}
-
-	err := cfg.Validate()
-	if err == nil {
-		t.Fatal("Validate() returned nil error for invalid additional-module config")
-	}
-
-	message := err.Error()
-	for _, needle := range []string{
-		"apk_repos.alpine_repo.version",
-		"apt_pipelining",
-		"yum_repos.bad",
-		"zypper.repos[0].id",
-		"manage_resolv_conf",
-		"drivers.nvidia.license-accepted",
-		"autoinstall.version",
-		"ansible.install_method",
-		"ansible.package_name",
-		"ansible.pull.playbook_name",
-		"landscape.client",
-		"wireguard.interfaces[0].name",
-		"wireguard.interfaces[0].config_path",
-		"wireguard.interfaces[0].content",
-	} {
-		if !strings.Contains(message, needle) {
-			t.Fatalf("expected validation error to mention %q\n%s", needle, message)
 		}
 	}
 }
@@ -1574,6 +458,11 @@ func TestMarshalYAMLRejectsInvalidForms(t *testing.T) {
 		name  string
 		value yaml.Marshaler
 	}{
+		{"string slice unset", StringOrStringSlice{}},
+		{"string or int unset", StringOrInt{}},
+		{"deprecated unset", BoolOrStringDeprecated{}},
+		{"user name and snapuser", UserEntry{Name: "alice", SnapUser: "alice-snap"}},
+		{"reference with fields", UserEntry{Reference: "default", Groups: []string{"sudo"}}},
 		{"bool and string", BoolOrStringValue{Bool: Bool(true), String: "x"}},
 		{"int and bool and string", IntBoolStringValue{Int: Int(1), Bool: Bool(true), String: "x"}},
 		{"string and list", StringOrStringSlice{String: "x", List: []string{"y"}}},
@@ -1643,6 +532,9 @@ func TestValidationErrorStrings(t *testing.T) {
 	if got := (ValidationError{Message: "broken"}).Error(); got != "broken" {
 		t.Fatalf("Error() without path = %q", got)
 	}
+	if got := (ValidationErrors{{"a", "b"}, {"c", "d"}}).Error(); got != "a: b\nc: d" {
+		t.Fatalf("Error() = %q", got)
+	}
 	if got := (ValidationErrors{}).Error(); got != "validation failed" {
 		t.Fatalf("Error() on empty collection = %q", got)
 	}
@@ -1662,6 +554,97 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		cfg  Config
 		want []string
 	}{
+		{"extra supported module", Config{Extra: RawObject{"hostname": "vendor-host"}}, []string{"extra.hostname"}},
+		{"manage_etc_hosts", Config{ManageEtcHosts: &ManageEtcHostsValue{Mode: "invalid"}}, []string{"manage_etc_hosts"}},
+		{"write_files", Config{WriteFiles: []WriteFile{{Encoding: "rot13"}, {Path: "/a", Source: &WriteFileSource{URI: "file:///var/lib/cloud/source.txt"}}}},
+			[]string{"write_files[0].path", "write_files[0].encoding"}},
+		{"phone_home invalid", Config{PhoneHome: &PhoneHomeConfig{URL: "not-a-url", Post: &PhoneHomePost{Fields: []PhoneHomeField{"bad_field"}}}},
+			[]string{"phone_home.url", "phone_home.post[0]"}},
+		{"power_state without mode", Config{PowerState: &PowerState{}}, []string{"power_state.mode"}},
+		{"apt empty", Config{APT: &APTConfig{}}, []string{"apt"}},
+		{"apt duplicate suites", Config{APT: &APTConfig{DisableSuites: []string{"updates", "updates"}}}, []string{"apt.disable_suites[1]"}},
+		{"apt empty keys", Config{APT: &APTConfig{DebconfSelections: map[string]string{"": "x"}, Sources: map[string]APTSource{"": {Source: "x"}}}},
+			[]string{"apt.debconf_selections", "apt.sources"}},
+		{"apt mirror types", Config{APT: &APTConfig{Primary: []APTMirrorConfig{{"uri": 1}, {"arches": []string{"default"}, "uri": "mirror+file:///etc/apt/mirrors/ubuntu.list"}}}},
+			[]string{"apt.primary[0].arches", "apt.primary[0].uri"}},
+		{"apt pipelining string", Config{APTPipelining: IntStringValue("invalid")}, []string{"apt_pipelining"}},
+		{"apk_repos", Config{APKRepos: &APKReposConfig{}}, []string{"apk_repos"}},
+		{"apk_repos version", Config{APKRepos: &APKReposConfig{AlpineRepo: &AlpineRepo{}}}, []string{"apk_repos.alpine_repo.version"}},
+		{"snap both forms", Config{Snap: &SnapConfig{
+			Assertions: &StringCollection{List: []string{"a"}, Map: map[string]string{"a": "a"}},
+			Commands:   &CommandCollection{List: []Command{ShellCommand("x")}, Map: CommandMap{"a": ShellCommand("x")}}}},
+			[]string{"snap.assertions", "snap.commands"}},
+		{"snap duplicates", Config{Snap: &SnapConfig{Assertions: &StringCollection{List: []string{"a", "a"}}}}, []string{"snap.assertions[1]"}},
+		{"yum inline conflict", Config{YumRepos: YumRepos{"epel": {BaseURL: "https://a.example", Options: map[string]any{"enabled": "yes"}}}}, []string{"yum_repos.epel.enabled"}},
+		{"yum option type", Config{YumRepos: YumRepos{"epel": {BaseURL: "https://a.example", Options: map[string]any{"gpgcheck": []int{1}}}}}, []string{"yum_repos.epel.gpgcheck"}},
+		{"yum names", Config{YumRepos: YumRepos{"": {BaseURL: "https://a.example"}, "epel": {BaseURL: "https://a.example", Options: map[string]any{"bad-opt": true}}, "bad": {}}},
+			[]string{"yum_repos", "yum_repos.epel.bad-opt", "yum_repos.bad"}},
+		{"zypper repos", Config{Zypper: &ZypperConfig{Repos: []ZypperRepo{{}, {ID: "base", BaseURL: "https://a.example", Options: map[string]any{"id": "shadow"}}}}},
+			[]string{"zypper.repos[0].id", "zypper.repos[0].baseurl", "zypper.repos[1].id"}},
+		{"conflicting null command", Config{RunCmd: []Command{{Null: true, String: "echo hi"}}}, []string{"runcmd[0]"}},
+		{"user conflicts", Config{Users: []UserEntry{
+			{Reference: "default", Groups: []string{"sudo"}},
+			{Name: "a", SnapUser: "b"},
+			{Name: "a", SSHRedirectUser: Bool(true), SSHAuthorizedKeys: []string{"x"}},
+			{Name: "a", NoCreateHome: Bool(true), SSHAuthorizedKeys: []string{"x"}},
+			{Name: "a", System: Bool(true), SSHImportID: []string{"gh:a"}},
+			{Name: "a", NoCreateHome: Bool(true), SSHRedirectUser: Bool(true)},
+		}}, []string{"users[0]", "users[1]", "users[2].ssh_authorized_keys", "users[3].ssh_authorized_keys", "users[4].ssh_import_id", "users[5].ssh_redirect_user"}},
+		{"resolv_conf unmanaged", Config{ResolvConf: &ResolvConfConfig{}}, []string{"manage_resolv_conf"}},
+		{"resolv_conf disabled", Config{ManageResolvConf: Bool(false), ResolvConf: &ResolvConfConfig{Nameservers: []string{"1.1.1.1"}}}, []string{"manage_resolv_conf"}},
+		{"ssh duplicate blacklists", Config{SSHKeyConsoleBlacklist: []string{"rsa", "rsa"}, SSHFPConsoleBlacklist: []string{"sha256", "sha256"}},
+			[]string{"ssh_key_console_blacklist[1]", "ssh_fp_console_blacklist[1]"}},
+		{"random_seed required command", Config{RandomSeed: &RandomSeedConfig{CommandRequired: Bool(true)}}, []string{"random_seed.command"}},
+		{"random_seed empty command", Config{RandomSeed: &RandomSeedConfig{Command: []string{""}}}, []string{"random_seed.command[0]"}},
+		{"swap without filename", Config{Swap: &SwapDefinition{Size: AutoSize()}}, nil},
+		{"disk keys", Config{DeviceAliases: map[string]string{"": "/dev/sda"}, DiskSetup: DiskSetupMap{"": {Layout: &DiskLayout{Parts: []PartitionLayout{{Size: 50}}}}}},
+			[]string{"device_aliases", "disk_setup"}},
+		{"disk layouts", Config{DiskSetup: DiskSetupMap{
+			"empty":    {Layout: &DiskLayout{}},
+			"mixed":    {Layout: &DiskLayout{Enabled: Bool(true), Parts: []PartitionLayout{{Size: 50}}}},
+			"badparts": {Layout: &DiskLayout{Parts: []PartitionLayout{{Size: 0}}}},
+		}}, []string{"disk_setup.empty.layout", "disk_setup.mixed.layout", "disk_setup.badparts.layout.parts[0].size"}},
+		{"filesystem unions", Config{FSSetup: []FilesystemSetup{
+			{Device: "/dev/sda1", Filesystem: "ext4", Partition: &StringOrInt{String: "foo"}},
+			{Device: "/dev/sda1", Filesystem: "ext4", Partition: &StringOrInt{}, ExtraOpts: &StringOrStringSlice{}},
+			{Device: "/dev/sda1", Cmd: &StringOrStringSlice{String: "mkfs.custom %(device)s"}},
+		}}, []string{"fs_setup[0].partition", "fs_setup[1].partition", "fs_setup[1].extra_opts"}},
+		{"grub empty", Config{GrubDpkg: &GrubDpkgConfig{GrubPCInstallDevicesEmpty: &BoolOrStringDeprecated{}}}, []string{"grub_dpkg.grub-pc/install_devices_empty"}},
+		{"hotplug value", Config{Updates: &HotplugUpdates{Network: &HotplugNetworkConfig{When: []string{"bogus"}}}}, []string{"updates.network.when[0]"}},
+		{"drivers and autoinstall", Config{Drivers: &UbuntuDriversConfig{Nvidia: &NVIDIADrivers{}}, Autoinstall: &UbuntuAutoinstallConfig{}},
+			[]string{"drivers.nvidia.license-accepted", "autoinstall.version"}},
+		{"ansible empty", Config{Ansible: &AnsibleConfig{}}, []string{"ansible.install_method", "ansible.package_name"}},
+		{"ansible runs", ansibleWith(func(a *AnsibleConfig) {
+			a.SetupController = &AnsibleSetupController{RunAnsible: []AnsibleRun{
+				{ModuleName: "ping"},
+				{PlaybookDir: "/srv", PlaybookName: "site.yml", Timeout: Int(-1), Background: Int(-1), Poll: Int(-1), Forks: Int(-1)},
+			}}
+		}), []string{"ansible.setup_controller.run_ansible[0].playbook_dir", "ansible.setup_controller.run_ansible[0].playbook_name",
+			"ansible.setup_controller.run_ansible[1].timeout", "ansible.setup_controller.run_ansible[1].background",
+			"ansible.setup_controller.run_ansible[1].poll", "ansible.setup_controller.run_ansible[1].forks"}},
+		{"wireguard", Config{WireGuard: &WireGuardConfig{Interfaces: []WireGuardInterface{{}}, ReadinessProbe: []string{"x", "x"}}},
+			[]string{"wireguard.interfaces[0].name", "wireguard.interfaces[0].config_path", "wireguard.interfaces[0].content", "wireguard.readinessprobe[1]"}},
+		{"rsyslog invalid", Config{Rsyslog: &RsyslogConfig{ServiceReloadCommand: &StringOrStringSlice{}, Remotes: map[string]string{"bad": "@@", "main": ""}, Packages: []string{"rsyslog", "rsyslog"}}},
+			[]string{"rsyslog.service_reload_command", "rsyslog.remotes.bad", "rsyslog.remotes.main", "rsyslog.packages[1]"}},
+		{"spacewalk without server", Config{Spacewalk: &SpacewalkConfig{ActivationKey: "x"}}, nil},
+		{"landscape without client", Config{Landscape: &LandscapeConfig{}}, []string{"landscape.client"}},
+		{"landscape tags", Config{Landscape: &LandscapeConfig{Client: &LandscapeClient{AccountName: "a", ComputerTitle: "b", Tags: "bad tag"}}}, []string{"landscape.client.tags"}},
+		{"chef incomplete", Config{Chef: &ChefConfig{InstallType: ChefInstallTypeOmnibus}}, []string{"chef.server_url", "chef.validation_name"}},
+		{"chef duplicate directories", Config{Chef: &ChefConfig{ServerURL: "https://a.example", ValidationName: "v", Directories: []string{"/etc/chef", "/etc/chef"}}},
+			[]string{"chef.directories[1]"}},
+		{"rh_subscription repos only", Config{RHSubscription: &RHSubscriptionConfig{EnableRepo: []string{"rhel-9-baseos-rpms"}}}, nil},
+		{"lxd mtu", Config{LXD: &LXDConfig{Bridge: &LXDBridge{Mode: LXDBridgeModeNew, MTU: Int(-2)}}}, []string{"lxd.bridge.mtu"}},
+		{"mcollective extra type", Config{MCollective: &MCollectiveConfig{Conf: &MCollectiveConf{PublicCert: "cert", Extra: RawObject{"foo": []string{"bar"}}}}},
+			[]string{"mcollective.conf.foo"}},
+		{"ubuntu_pro proxies", Config{UbuntuPro: &UbuntuProConfig{Config: &UbuntuProSettings{
+			HTTPProxy: StringSetting("ftp://proxy.example:21"), HTTPSProxy: &NullableString{String: StringPtr("https://proxy.example"), Null: true}}}},
+			[]string{"ubuntu_pro.config.http_proxy", "ubuntu_pro.config.https_proxy"}},
+		{"ntp types", Config{NTP: &NTPConfig{"enabled": "no", "servers": []any{1}, "ntp_client": "bogus", "pools": []string{"http://bad"}}},
+			[]string{"ntp.enabled", "ntp.servers[0]", "ntp.ntp_client", "ntp.pools[0]"}},
+		{"ntp named map", Config{NTP: &NTPConfig{"config": map[string]string{"check_exe": "ntpd"}}}, nil},
+		{"ntp duplicates", Config{NTP: &NTPConfig{"servers": []string{"a", "a"}, "pools": []string{"a", "a"}, "peers": []string{"a", "a"}, "allow": []string{"a", "a"},
+			"config": map[string]any{"packages": []string{"chrony", "chrony"}}}},
+			[]string{"ntp.servers[1]", "ntp.pools[1]", "ntp.peers[1]", "ntp.allow[1]", "ntp.config.packages[1]"}},
 		{"extra empty name", Config{Extra: RawObject{"": 1}}, []string{"extra"}},
 		{"locale both", Config{Locale: &LocaleValue{Name: "C", Enabled: Bool(true)}}, []string{"locale"}},
 		{"locale unset", Config{Locale: &LocaleValue{}}, []string{"locale"}},

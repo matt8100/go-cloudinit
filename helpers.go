@@ -175,6 +175,14 @@ func (v NullableString) MarshalYAML() (any, error) {
 	}
 }
 
+// StringList is a list that cloud-init fills with a default when the key is absent. A
+// nil list is omitted. An empty non-nil list renders as [], which replaces the default
+// with nothing.
+type StringList []string
+
+// IsZero implements yaml.IsZeroer.
+func (l StringList) IsZero() bool { return l == nil }
+
 // RawObject represents an untyped YAML object subtree.
 type RawObject map[string]any
 

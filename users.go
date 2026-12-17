@@ -54,6 +54,14 @@ type UserEntry struct {
 	UID               *int     `yaml:"uid,omitempty"`
 }
 
+// UserList is the users list. A nil list is omitted, which keeps the image's own
+// users setting, normally its default user. An empty non-nil list renders as
+// "users: []", which creates no users unless Config.User is set.
+type UserList []UserEntry
+
+// IsZero implements yaml.IsZeroer.
+func (l UserList) IsZero() bool { return l == nil }
+
 // DefaultUserReference returns a pointer to a reference-style user entry.
 func DefaultUserReference(name string) *UserEntry {
 	return &UserEntry{Reference: name}

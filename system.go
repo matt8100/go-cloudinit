@@ -141,7 +141,7 @@ const (
 // GrowPartConfig configures the growpart module.
 type GrowPartConfig struct {
 	Mode                   GrowPartMode `yaml:"mode,omitempty"`
-	Devices                []string     `yaml:"devices,omitempty"`
+	Devices                StringList   `yaml:"devices,omitempty"`
 	IgnoreGrowrootDisabled *bool        `yaml:"ignore_growroot_disabled,omitempty"`
 }
 

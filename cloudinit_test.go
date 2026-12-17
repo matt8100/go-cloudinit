@@ -252,6 +252,29 @@ func TestUntypedValuesRender(t *testing.T) {
 	}
 }
 
+func TestExplicitEmptyListsRender(t *testing.T) {
+	tests := []struct {
+		cfg  Config
+		want string
+	}{
+		{Config{}, "{}\n"},
+		{Config{Users: []UserEntry{}}, "users: []\n"},
+		{Config{GrowPart: &GrowPartConfig{Devices: []string{}}}, "growpart:\n    devices: []\n"},
+		{Config{GrowPart: &GrowPartConfig{Mode: GrowPartAuto}}, "growpart:\n    mode: auto\n"},
+		{Config{Puppet: &PuppetConfig{ExecArgs: []string{}}}, "puppet:\n    exec_args: []\n"},
+		{Config{Rsyslog: &RsyslogConfig{Packages: []string{}}}, "rsyslog:\n    packages: []\n"},
+	}
+	for _, tt := range tests {
+		rendered, err := tt.cfg.Render()
+		if err != nil {
+			t.Fatalf("Render() error = %v", err)
+		}
+		if got := strings.TrimPrefix(string(rendered), Header); got != tt.want {
+			t.Errorf("Render() = %q, want %q", got, tt.want)
+		}
+	}
+}
+
 func TestValidationErrorOrderIsStable(t *testing.T) {
 	cfg := Config{DiskSetup: DiskSetupMap{"a": {}, "b": {}, "c": {}, "d": {}}, NTP: &NTPConfig{"x": 1, "y": 1, "z": 1}}
 	want := cfg.Validate().Error()

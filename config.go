@@ -118,7 +118,7 @@ type Config struct {
 
 	Groups   []GroupEntry `yaml:"groups,omitempty"`
 	User     *UserEntry   `yaml:"user,omitempty"`
-	Users    []UserEntry  `yaml:"users,omitempty"`
+	Users    UserList     `yaml:"users,omitempty"`
 	Password string       `yaml:"password,omitempty"`
 	ChPasswd *ChPasswd    `yaml:"chpasswd,omitempty"`
 

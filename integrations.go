@@ -256,7 +256,7 @@ type PuppetConfig struct {
 	CSRAttributesPath string               `yaml:"csr_attributes_path,omitempty"`
 	PackageName       string               `yaml:"package_name,omitempty"`
 	Exec              *bool                `yaml:"exec,omitempty"`
-	ExecArgs          []string             `yaml:"exec_args,omitempty"`
+	ExecArgs          StringList           `yaml:"exec_args,omitempty"`
 	StartService      *bool                `yaml:"start_service,omitempty"`
 	Conf              *PuppetConf          `yaml:"conf,omitempty"`
 	CSRAttributes     *PuppetCSRAttributes `yaml:"csr_attributes,omitempty"`
@@ -301,7 +301,7 @@ type RsyslogConfig struct {
 	ServiceReloadCommand *StringOrStringSlice `yaml:"service_reload_command,omitempty"`
 	InstallRsyslog       *bool                `yaml:"install_rsyslog,omitempty"`
 	CheckExe             string               `yaml:"check_exe,omitempty"`
-	Packages             []string             `yaml:"packages,omitempty"`
+	Packages             StringList           `yaml:"packages,omitempty"`
 }
 
 // RsyslogConfigEntry represents one rsyslog config snippet.

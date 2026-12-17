@@ -2,8 +2,10 @@ package cloudinit
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -81,6 +83,10 @@ func isEmptyStruct(v any) bool {
 	return true
 }
 
+func sortedKeys[M ~map[string]V, V any](m M) []string {
+	return slices.Sorted(maps.Keys(m))
+}
+
 func asStringKeyMap(value any) (map[string]any, bool) {
 	rv := reflect.ValueOf(value)
 	if rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
@@ -104,12 +110,12 @@ func validateInlineMapKeys(errs *ValidationErrors, path string, inline map[strin
 }
 
 func validateScalarMapValues(errs *ValidationErrors, path string, values map[string]any) {
-	for key, item := range values {
+	for _, key := range sortedKeys(values) {
 		if key == "" {
 			errs.add(path, "property names must be non-empty")
 			continue
 		}
-		switch reflect.ValueOf(item).Kind() {
+		switch reflect.ValueOf(values[key]).Kind() {
 		case reflect.Bool, reflect.String,
 			reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
@@ -132,8 +138,8 @@ func validateCommandCollection(errs *ValidationErrors, path string, value *Comma
 		return
 	}
 	validateCommands(errs, path, value.List, false)
-	for name, command := range value.Map {
-		validateCommand(errs, path+"."+name, command, false)
+	for _, name := range sortedKeys(value.Map) {
+		validateCommand(errs, path+"."+name, value.Map[name], false)
 	}
 }
 
@@ -240,11 +246,11 @@ func validateAPT(errs *ValidationErrors, config *APTConfig) {
 	}
 	validateAPTMirrors(errs, "apt.primary", config.Primary)
 	validateAPTMirrors(errs, "apt.security", config.Security)
-	for name, source := range config.Sources {
+	for _, name := range sortedKeys(config.Sources) {
 		if name == "" {
 			errs.add("apt.sources", "keys must be non-empty")
 		}
-		if source == (APTSource{}) {
+		if config.Sources[name] == (APTSource{}) {
 			errs.add(mapKeyPath("apt.sources", name), "source definition must not be empty")
 		}
 	}
@@ -253,7 +259,8 @@ func validateAPT(errs *ValidationErrors, config *APTConfig) {
 func validateAPTMirrors(errs *ValidationErrors, path string, mirrors []APTMirrorConfig) {
 	for i, mirror := range mirrors {
 		itemPath := formatIndex(path, i)
-		for key, value := range mirror {
+		for _, key := range sortedKeys(mirror) {
+			value := mirror[key]
 			switch key {
 			case "arches":
 				validateStringListValue(errs, itemPath+".arches", value, 1)
@@ -330,14 +337,15 @@ func validateYumRepos(errs *ValidationErrors, repoDir string, repos YumRepos) {
 	if repoDir != "" && len(repos) == 0 {
 		errs.add("yum_repo_dir", "yum_repo_dir requires yum_repos")
 	}
-	for name, repo := range repos {
+	for _, name := range sortedKeys(repos) {
+		repo := repos[name]
 		path := mapKeyPath("yum_repos", name)
 		if !yumRepoIDPattern.MatchString(name) {
 			errs.add(path, "repo id must match ^[0-9a-zA-Z _-]+$")
 		}
 		validateInlineMapKeys(errs, path, repo.Options, repo)
 		validateScalarMapValues(errs, path, repo.Options)
-		for optionName := range repo.Options {
+		for _, optionName := range sortedKeys(repo.Options) {
 			if !yumOptionNamePattern.MatchString(optionName) {
 				errs.add(mapKeyPath(path, optionName), "option name must match ^[0-9a-zA-Z_]+$")
 			}
@@ -550,15 +558,16 @@ func validateMounts(errs *ValidationErrors, mounts []MountEntry, defaults *Mount
 }
 
 func validateDiskSetup(errs *ValidationErrors, aliases map[string]string, setups DiskSetupMap, filesystems []FilesystemSetup) {
-	for name, path := range aliases {
+	for _, name := range sortedKeys(aliases) {
 		if name == "" {
 			errs.add("device_aliases", "keys must be non-empty")
 		}
-		if path == "" {
+		if aliases[name] == "" {
 			errs.add(mapKeyPath("device_aliases", name), "alias path must be non-empty")
 		}
 	}
-	for name, setup := range setups {
+	for _, name := range sortedKeys(setups) {
+		setup := setups[name]
 		path := mapKeyPath("disk_setup", name)
 		if name == "" {
 			errs.add("disk_setup", "keys must be non-empty")

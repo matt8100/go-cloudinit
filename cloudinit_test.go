@@ -773,3 +773,13 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestValidationErrorOrderIsStable(t *testing.T) {
+	cfg := Config{DiskSetup: DiskSetupMap{"a": {}, "b": {}, "c": {}, "d": {}}, NTP: &NTPConfig{"x": 1, "y": 1, "z": 1}}
+	want := cfg.Validate().Error()
+	for range 50 {
+		if got := cfg.Validate().Error(); got != want {
+			t.Fatalf("Validate() order changed:\n%s\nwas:\n%s", got, want)
+		}
+	}
+}

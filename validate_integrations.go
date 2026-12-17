@@ -206,7 +206,8 @@ func validateRsyslog(errs *ValidationErrors, config *RsyslogConfig) {
 			errs.add(formatIndex("rsyslog.configs", i)+".content", "content is required")
 		}
 	}
-	for name, remote := range config.Remotes {
+	for _, name := range sortedKeys(config.Remotes) {
+		remote := config.Remotes[name]
 		if err := validateRsyslogRemote(remote); err != nil {
 			errs.add("rsyslog.remotes."+name, err.Error())
 		}

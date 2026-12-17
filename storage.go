@@ -1,8 +1,18 @@
 package cloudinit
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"slices"
+)
 
-// MountEntry represents one mounts item.
+// cloud-init writes an empty field to /etc/fstab as is, which shifts the fields
+// after it.
+var errMountGap = errors.New("fields before the last one set must be non-empty")
+
+// MountEntry represents one mounts item. Trailing empty fields are omitted and take
+// their value from mount_default_fields. A field before the last one set must not be
+// empty.
 type MountEntry struct {
 	Spec    string
 	File    string
@@ -24,10 +34,16 @@ func (m MountEntry) MarshalYAML() (any, error) {
 		last--
 	}
 
+	if slices.Contains(values[:last+1], "") {
+		return nil, errMountGap
+	}
 	return values[:last+1], nil
 }
 
-// MountDefaults represents mount_default_fields.
+// MountDefaults represents mount_default_fields, in the order of the MountEntry fields. It
+// replaces all of cloud-init's defaults, so a nil does not keep one of them: VFSType,
+// Options, Freq and PassNo are required. Spec and File can be nil. cloud-init's own value
+// is null, null, "auto", "defaults,nofail", "0", "2", where the options depend on the system.
 type MountDefaults [6]*string
 
 // MarshalYAML implements yaml.Marshaler.
@@ -41,7 +57,7 @@ func (m MountDefaults) MarshalYAML() (any, error) {
 	return values, nil
 }
 
-// SwapDefinition configures the swap module.
+// SwapDefinition configures the swap module. cloud-init creates no swap without Size.
 type SwapDefinition struct {
 	Filename string       `yaml:"filename,omitempty"`
 	Size     *SizeOrValue `yaml:"size,omitempty"`
@@ -80,6 +96,8 @@ func (s SizeOrValue) MarshalYAML() (any, error) {
 
 // PartitionLayout represents one disk layout partition entry.
 type PartitionLayout struct {
+	// Size is a percentage of the disk, from 1 to 100. cloud-init ignores the size of the
+	// last partition, which takes the remaining space.
 	Size int
 	Type string
 }
@@ -136,7 +154,10 @@ type DiskSetupConfig struct {
 // DiskSetupMap maps device names to disk setup configuration.
 type DiskSetupMap map[string]DiskSetupConfig
 
-// FilesystemSetup represents one fs_setup entry.
+// FilesystemSetup represents one fs_setup entry. cloud-init can only run Cmd as a
+// string and ExtraOpts as a list, so validation rejects the other forms. In Cmd,
+// cloud-init expands %(label)s, %(filesystem)s and %(device)s, and %% is a percent sign.
+// It expands an unset Label or Filesystem to "None".
 type FilesystemSetup struct {
 	Label      string               `yaml:"label,omitempty"`
 	Filesystem string               `yaml:"filesystem,omitempty"`

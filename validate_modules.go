@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func formatIndex(path string, index int) string {
@@ -631,21 +632,40 @@ func validateMounts(errs *ValidationErrors, mounts []MountEntry, defaults *Mount
 		path := formatIndex("mounts", i)
 		if mount.Spec == "" {
 			errs.add(path, "spec is required")
+		} else if _, err := mount.MarshalYAML(); err != nil {
+			errs.add(path, err.Error())
+		}
+		for _, value := range []string{mount.Spec, mount.File, mount.VFSType, mount.Options, mount.Freq, mount.PassNo} {
+			if strings.ContainsFunc(value, unicode.IsSpace) {
+				errs.add(path, "fields must not contain whitespace, which separates them in /etc/fstab; write a space in a path as \\040")
+				break
+			}
 		}
 	}
 	if defaults != nil {
 		for i, value := range defaults {
+			if value != nil && strings.ContainsFunc(*value, unicode.IsSpace) {
+				errs.add(formatIndex("mount_default_fields", i), "must not contain whitespace, which separates the fields in /etc/fstab")
+			}
 			if value != nil && *value == "" {
 				errs.add(formatIndex("mount_default_fields", i), "must be null or non-empty string")
+			} else if value == nil && i >= 2 {
+				errs.add(formatIndex("mount_default_fields", i), "is required; cloud-init has no fallback for a null here")
 			}
 		}
 	}
 	if swap == nil {
 		return
 	}
+	if strings.ContainsFunc(swap.Filename, unicode.IsSpace) {
+		errs.add("swap.filename", "must not contain whitespace, which separates the fields in /etc/fstab")
+	}
 	validateSizeOrValue(errs, "swap.size", swap.Size, true)
 	validateSizeOrValue(errs, "swap.maxsize", swap.MaxSize, false)
 }
+
+// fsCmdPattern matches commands that cloud-init can expand with Python's % operator.
+var fsCmdPattern = regexp.MustCompile(`^(?:[^%]|%%|%\((?:label|filesystem|device)\)s)*$`)
 
 func validateDiskSetup(errs *ValidationErrors, aliases map[string]string, setups DiskSetupMap, filesystems []FilesystemSetup) {
 	for _, name := range sortedKeys(aliases) {
@@ -662,16 +682,25 @@ func validateDiskSetup(errs *ValidationErrors, aliases map[string]string, setups
 		if name == "" {
 			errs.add("disk_setup", "keys must be non-empty")
 		}
+		if setup.TableType != "" && setup.TableType != "mbr" && setup.TableType != "gpt" {
+			errs.add(path+".table_type", "must be mbr or gpt")
+		}
 		if setup.Layout == nil {
 			errs.add(path+".layout", "layout is required")
 			continue
 		}
-		if setup.TableType != "" && setup.TableType != "mbr" && setup.TableType != "gpt" {
-			errs.add(path+".table_type", "must be mbr or gpt")
+		if setup.TableType != "gpt" && len(setup.Layout.Parts) > 4 {
+			errs.add(path+".layout", "an mbr table, the default, can define at most 4 partitions")
 		}
+		used := 0
 		for i, part := range setup.Layout.Parts {
-			if part.Size <= 0 {
-				errs.add(formatIndex(path+".layout.parts", i)+".size", "size must be > 0")
+			if i > 0 && used >= 100 {
+				errs.add(path+".layout", "partitions before the last one must leave space for it")
+				break
+			}
+			used += part.Size
+			if part.Size <= 0 || part.Size > 100 {
+				errs.add(formatIndex(path+".layout", i), "size must be a percentage of the disk from 1 to 100")
 			}
 		}
 		if countTrue(setup.Layout.Remove, setup.Layout.Enabled != nil, len(setup.Layout.Parts) > 0) != 1 {
@@ -681,14 +710,23 @@ func validateDiskSetup(errs *ValidationErrors, aliases map[string]string, setups
 	for i, fs := range filesystems {
 		path := formatIndex("fs_setup", i)
 		validateRequired(errs, path, "device", fs.Device)
-		validateStringOrStringSlice(errs, path+".cmd", fs.Cmd)
-		validateStringOrStringSlice(errs, path+".extra_opts", fs.ExtraOpts)
+		if validateStringOrStringSlice(errs, path+".cmd", fs.Cmd) && fs.Cmd.String == "" {
+			errs.add(path+".cmd", "must be a string; cloud-init cannot run a list")
+		} else if fs.Cmd != nil && !fsCmdPattern.MatchString(fs.Cmd.String) {
+			errs.add(path+".cmd", "can use % only in %(label)s, %(filesystem)s, %(device)s, and %% for a percent sign")
+		}
+		if validateStringOrStringSlice(errs, path+".extra_opts", fs.ExtraOpts) && fs.ExtraOpts.String != "" {
+			errs.add(path+".extra_opts", "must be a list; cloud-init splits a string into characters")
+		}
 		if fs.Filesystem == "" && fs.Cmd == nil {
 			errs.add(path+".filesystem", "filesystem or cmd is required")
 		}
 		if partition := fs.Partition; partition != nil &&
 			validateEither(errs, path+".partition", partition.String != "", partition.Int != nil,
 				"must define either String or Int", "must define exactly one of String or Int") {
+			if partition.Int != nil && *partition.Int < 0 {
+				errs.add(path+".partition", "must be >= 0")
+			}
 			switch partition.String {
 			case "", "auto", "any", "none":
 			default:
@@ -713,6 +751,6 @@ func validateSizeOrValue(errs *ValidationErrors, path string, value *SizeOrValue
 		errs.add(path, "must be >= 0")
 	}
 	if value.String != "" && !sizePattern.MatchString(value.String) {
-		errs.add(path, "must match the cloud-init size format")
+		errs.add(path, "must be a size such as 512M or 1.5G; use AutoSize for auto")
 	}
 }

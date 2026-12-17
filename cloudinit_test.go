@@ -612,6 +612,7 @@ func TestMarshalYAMLRejectsInvalidForms(t *testing.T) {
 		{"group without name", GroupEntry{}},
 		{"user without identity", UserEntry{}},
 		{"mount without spec", MountEntry{}},
+		{"mount with gap", MountEntry{Spec: "a", File: "/mnt", Options: "defaults"}},
 		{"partition without size", PartitionLayout{}},
 		{"empty layout", DiskLayout{}},
 		{"post all and fields", PhoneHomePost{All: true, Fields: []PhoneHomeField{PhoneHomeFQDN}}},
@@ -676,6 +677,8 @@ func TestValidationErrorStrings(t *testing.T) {
 	}
 }
 
+func make5Parts() []PartitionLayout { return slices.Repeat([]PartitionLayout{{Size: 20}}, 5) }
+
 // TestValidateReportsExactPaths checks the full set of reported paths, so both
 // missing and spurious errors fail.
 func TestValidateReportsExactPaths(t *testing.T) {
@@ -735,6 +738,15 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"swap without filename", Config{Swap: &SwapDefinition{Size: AutoSize()}}, nil},
 		{"disk keys", Config{DeviceAliases: map[string]string{"": "/dev/sda"}, DiskSetup: DiskSetupMap{"": {Layout: &DiskLayout{Parts: []PartitionLayout{{Size: 50}}}}}},
 			[]string{"device_aliases", "disk_setup"}},
+		{"disk layouts", Config{DiskSetup: DiskSetupMap{
+			"empty":    {Layout: &DiskLayout{}},
+			"mixed":    {Layout: &DiskLayout{Enabled: Bool(true), Parts: []PartitionLayout{{Size: 50}}}},
+			"badparts": {Layout: &DiskLayout{Parts: []PartitionLayout{{Size: 0}}}},
+		}}, []string{"disk_setup.empty.layout", "disk_setup.mixed.layout", "disk_setup.badparts.layout[0]"}},
+		{"disk partition count", Config{DiskSetup: DiskSetupMap{
+			"default": {Layout: &DiskLayout{Parts: make5Parts()}},
+			"gpt":     {TableType: "gpt", Layout: &DiskLayout{Parts: make5Parts()}},
+		}}, []string{"disk_setup.default.layout"}},
 		{"user empty items", Config{User: &UserEntry{Name: "a", Doas: []string{""}, Groups: []string{""}, SSHAuthorizedKeys: []string{""}, SSHImportID: []string{""}, Sudo: []string{"x", ""}}},
 			[]string{"user.doas[0]", "user.groups[0]", "user.ssh_authorized_keys[0]", "user.ssh_import_id", "user.ssh_import_id[0]", "user.sudo[1]"}},
 		{"filesystem unions", Config{FSSetup: []FilesystemSetup{
@@ -834,13 +846,19 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"ssh_keys valid", Config{SSHKeys: &SSHKeys{RSACertificate: "x"}}, nil},
 		{"ca_certs", Config{CACerts: &CACertsConfig{}}, []string{"ca_certs"}},
 		{"ca_certs empty entry", Config{CACerts: &CACertsConfig{Trusted: []string{""}}}, []string{"ca_certs.trusted[0]"}},
+		{"mount gaps", Config{Mounts: []MountEntry{
+			{Spec: "a", File: "/mnt", Options: "defaults"}, {Spec: "a", VFSType: "ext4", PassNo: "2"}, {Spec: "a"}, {Spec: "a", File: "/mnt", VFSType: "auto"}}},
+			[]string{"mounts[0]", "mounts[1]"}},
 		{"user expiry", Config{User: &UserEntry{Name: "a", ExpireDate: "2030-01-31"}, Users: []UserEntry{{Name: "a", ExpireDate: "not-a-date"}, {Name: "a", ExpireDate: "2030-02-30"}, {Name: "a", ExpireDate: "0000-01-01"}}},
 			[]string{"users[0].expiredate", "users[1].expiredate", "users[2].expiredate"}},
 		{"yum repo ids", Config{YumRepos: YumRepos{"mongodb-org-7.0": {BaseURL: "https://a.example"}, "copr:host:group:proj": {BaseURL: "https://a.example"}, "a{b}": {BaseURL: "https://a.example"}}},
 			[]string{"yum_repos.a{b}"}},
+		{"mounts", Config{Mounts: []MountEntry{{}}, MountDefaultFields: &MountDefaults{StringPtr("")}}, []string{"mounts[0]",
+			"mount_default_fields[0]", "mount_default_fields[2]", "mount_default_fields[3]", "mount_default_fields[4]", "mount_default_fields[5]"}},
 		{"snapuser with default", Config{Users: []UserEntry{{SnapUser: "a@x"}, UserReference("default")}}, []string{"users[0].snapuser"}},
 		{"snapuser with user", Config{User: &UserEntry{Name: "a"}, Users: []UserEntry{{SnapUser: "a@x"}}}, []string{"users[0].snapuser"}},
 		{"two snapusers", Config{Users: []UserEntry{{Name: "a"}, {SnapUser: "a@x"}, {SnapUser: "b@x"}}}, []string{"users[2].snapuser"}},
+		{"partition percentage", Config{DiskSetup: DiskSetupMap{"a": {Layout: &DiskLayout{Parts: []PartitionLayout{{Size: 50}, {Size: 101}}}}}}, []string{"disk_setup.a.layout[1]"}},
 		{"binary condition", Config{PowerState: &PowerState{Mode: PowerOff, Condition: ConditionString("\xff")}}, []string{"power_state.condition"}},
 		{"binary seed command", Config{RandomSeed: &RandomSeedConfig{Command: []string{"a", "\xff"}}}, []string{"random_seed.command[1]"}},
 		{"accepted variants", Config{
@@ -848,6 +866,18 @@ func TestValidateReportsExactPaths(t *testing.T) {
 			NTP:     &NTPConfig{"servers": StringList{"a.example"}, "pools": []string{"{{ v1.region }}.ntp.example"}},
 			Users:   []UserEntry{{Name: "a"}, {SnapUser: "a@x"}},
 		}, nil},
+		{"partition total", Config{DiskSetup: DiskSetupMap{
+			"a": {Layout: &DiskLayout{Parts: []PartitionLayout{{Size: 60}, {Size: 60}, {Size: 10}}}},
+			"b": {Layout: &DiskLayout{Parts: []PartitionLayout{{Size: 60}, {Size: 60}}}},
+		}}, []string{"disk_setup.a.layout"}},
+		{"mount whitespace", Config{
+			Mounts:             []MountEntry{{Spec: "a", File: "/my\\040data"}, {Spec: "a", File: "/my data"}},
+			MountDefaultFields: &MountDefaults{nil, nil, StringPtr("auto"), StringPtr("defaults, nofail"), StringPtr("0"), StringPtr("2")},
+		}, []string{"mounts[1]", "mount_default_fields[3]"}},
+		{"fs_setup cmd format", Config{FSSetup: []FilesystemSetup{
+			{Device: "a", Cmd: &StringOrStringSlice{String: "mkfs.ext4 -m 5%% -L %(label)s %(device)s"}},
+			{Device: "a", Cmd: &StringOrStringSlice{String: "mkfs.ext4 -m 5% %(device)s"}},
+		}}, []string{"fs_setup[1].cmd"}},
 		{"yum repo id collisions", Config{YumRepos: YumRepos{"DEFAULT": {BaseURL: "https://a.example"}, "a b": {BaseURL: "https://a.example"}, "a-b": {BaseURL: "https://a.example"}}},
 			[]string{"yum_repos.DEFAULT", "yum_repos.a-b"}},
 		{"yum option types", Config{YumRepos: YumRepos{"a": {BaseURL: "https://a.example", Options: map[string]any{
@@ -856,9 +886,11 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"ntp index after wrong type", Config{NTP: &NTPConfig{"servers": []any{1, "a.example", "a_b"}}}, []string{"ntp.servers[0]"}},
 		{"user import id", Config{User: &UserEntry{Name: "a", SSHImportID: []string{"gh:a"}}}, []string{"user.ssh_import_id"}},
 		{"default user import id", Config{Users: []UserEntry{{Name: "default", SSHImportID: []string{"gh:a"}}, {Name: "a", SSHImportID: []string{"gh:a"}}}}, []string{"users[0].ssh_import_id"}},
+		{"swap filename", Config{Swap: &SwapDefinition{Filename: "/my swap", Size: AutoSize()}}, []string{"swap.filename"}},
 		{"password with chpasswd users", Config{Password: "a", ChPasswd: &ChPasswd{Users: []PasswordUser{{Name: "a", Password: "b"}}}}, []string{"password"}},
 		{"ssh_pwauth word", Config{SSHPWAuth: StringValue("maybe")}, []string{"ssh_pwauth"}},
 		{"ssh_pwauth unchanged", Config{SSHPWAuth: StringValue("Unchanged")}, nil},
+		{"table type without layout", Config{DiskSetup: DiskSetupMap{"a": {TableType: "bad"}}}, []string{"disk_setup.a.table_type", "disk_setup.a.layout"}},
 		{"untyped pointers", Config{
 			NTP: &NTPConfig{"enabled": Bool(true), "ntp_client": StringPtr("chrony"), "servers": []*string{StringPtr("a.example")}},
 			APT: &APTConfig{Primary: []APTMirrorConfig{{"arches": []string{"default"}, "uri": StringPtr("https://a.example"), "search_dns": Bool(true)}}},
@@ -877,6 +909,9 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"swap values", Config{Swap: &SwapDefinition{Size: HumanSize("1 GB"), MaxSize: BytesSize(-1)}}, []string{"swap.size", "swap.maxsize"}},
 		{"disks", Config{DeviceAliases: map[string]string{"a": ""}, DiskSetup: DiskSetupMap{"b": {}, "c": {TableType: "bad", Layout: RemoveLayout()}}},
 			[]string{"device_aliases.a", "disk_setup.b.layout", "disk_setup.c.table_type"}},
+		{"filesystem forms cloud-init cannot run", Config{FSSetup: []FilesystemSetup{
+			{Device: "/dev/sda1", Filesystem: "ext4", ExtraOpts: &StringOrStringSlice{String: "-E x"}, Cmd: &StringOrStringSlice{List: []string{"mkfs"}}}}},
+			[]string{"fs_setup[0].extra_opts", "fs_setup[0].cmd"}},
 		{"filesystems", Config{FSSetup: []FilesystemSetup{
 			{},
 			{Device: "/dev/sda1", Filesystem: "ext4", Partition: &StringOrInt{String: "auto", Int: Int(1)}, ExtraOpts: &StringOrStringSlice{String: "a", List: []string{"b"}}},

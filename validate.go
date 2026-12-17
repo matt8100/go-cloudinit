@@ -7,6 +7,9 @@ import (
 
 var sizePattern = regexp.MustCompile(`^([0-9]+)?\.?[0-9]+[BKMGT]$`)
 
+// supportedModules keeps validation independent of changes to the exported slice.
+var supportedModules = slices.Clone(SupportedModules)
+
 // Validate checks the config for schema and runtime-shape errors.
 func (c Config) Validate() error {
 	var errs ValidationErrors
@@ -48,7 +51,7 @@ func validateConfigExtra(errs *ValidationErrors, extra RawObject) {
 	for _, name := range sortedKeys(extra) {
 		if name == "" {
 			errs.add("extra", "extension names must be non-empty")
-		} else if slices.Contains(SupportedModules, name) {
+		} else if slices.Contains(supportedModules, name) {
 			errs.add("extra."+name, "conflicts with a supported module")
 		}
 	}

@@ -21,7 +21,9 @@ func mapKeyPath(path, key string) string {
 	return path + "." + key
 }
 
-var yumRepoIDPattern = regexp.MustCompile(`^[0-9a-zA-Z _-]+$`)
+// yumRepoIDPattern is the schema's own pattern, in which " -_" is a range that
+// includes "." and ":".
+var yumRepoIDPattern = regexp.MustCompile(`^[0-9a-zA-Z -_]+$`)
 var permissionsPattern = regexp.MustCompile(`^(?:0o)?[0-7]+$`)
 var yumOptionNamePattern = regexp.MustCompile(`^[0-9a-zA-Z_]+$`)
 
@@ -224,9 +226,8 @@ func validatePackages(errs *ValidationErrors, packages []PackageEntry) {
 				errs.add(path, "package name is required")
 			}
 		case entry.Managed != nil && entry.Inline == nil:
-			if (len(entry.Managed.APT) > 0) == (len(entry.Managed.Snap) > 0) {
-				errs.add(path, "managed packages must define exactly one manager")
-				continue
+			if len(entry.Managed.APT) == 0 && len(entry.Managed.Snap) == 0 {
+				errs.add(path, "managed packages must define at least one package")
 			}
 			validatePackageSpecs(errs, path+".apt", entry.Managed.APT)
 			validatePackageSpecs(errs, path+".snap", entry.Managed.Snap)
@@ -334,6 +335,8 @@ func validateAPTPipelining(errs *ValidationErrors, value *IntBoolStringValue) {
 	}
 	if countTrue(value.Int != nil, value.Bool != nil, value.String != "") != 1 {
 		errs.add("apt_pipelining", "must define exactly one of Int, Bool, or String")
+	} else if valueTrue(value.Bool) || value.Int != nil && (*value.Int < 0 || *value.Int > 5) {
+		errs.add("apt_pipelining", "must be false or a depth from 0 to 5; cloud-init ignores other values")
 	}
 }
 
@@ -352,11 +355,20 @@ func validateYumRepos(errs *ValidationErrors, repoDir string, repos YumRepos) {
 	if repoDir != "" && len(repos) == 0 {
 		errs.add("yum_repo_dir", "yum_repo_dir requires yum_repos")
 	}
+	fileNames := make(map[string]string, len(repos))
 	for _, name := range sortedKeys(repos) {
 		repo := repos[name]
 		path := mapKeyPath("yum_repos", name)
+		fileName := strings.ReplaceAll(name, " ", "-")
+		if first, ok := fileNames[fileName]; ok {
+			errs.add(path, fmt.Sprintf("cloud-init reads this repo id as %q, the same as %q", fileName, first))
+		}
+		fileNames[fileName] = name
+		if name == "DEFAULT" {
+			errs.add(path, "DEFAULT is a reserved section name")
+		}
 		if !yumRepoIDPattern.MatchString(name) {
-			errs.add(path, "repo id must match ^[0-9a-zA-Z _-]+$")
+			errs.add(path, "repo id must match "+yumRepoIDPattern.String())
 		}
 		validateInlineMapKeys(errs, path, repo.Options, repo)
 		validateScalarMapValues(errs, path, repo.Options)
@@ -364,7 +376,13 @@ func validateYumRepos(errs *ValidationErrors, repoDir string, repos YumRepos) {
 			if !yumOptionNamePattern.MatchString(optionName) {
 				errs.add(mapKeyPath(path, optionName), "option name must match ^[0-9a-zA-Z_]+$")
 			}
+			text, _ := plainScalar(repo.Options[optionName]).(string)
+			validateYumText(errs, mapKeyPath(path, optionName), text)
 		}
+		validateYumText(errs, path+".name", repo.Name)
+		validateYumText(errs, path+".baseurl", repo.BaseURL)
+		validateYumText(errs, path+".metalink", repo.Metalink)
+		validateYumText(errs, path+".mirrorlist", repo.MirrorList)
 		if repo.BaseURL == "" && repo.Metalink == "" && repo.MirrorList == "" {
 			errs.add(path, "must define one of baseurl, metalink, or mirrorlist")
 		}
@@ -377,6 +395,12 @@ func validateYumRepos(errs *ValidationErrors, repoDir string, repos YumRepos) {
 		if repo.MirrorList != "" && !validateURI(repo.MirrorList) {
 			errs.add(path+".mirrorlist", "must be an absolute URI")
 		}
+	}
+}
+
+func validateYumText(errs *ValidationErrors, path, value string) {
+	if strings.Contains(value, "%") {
+		errs.add(path, "must not contain %, which makes cloud-init fail to write the repository")
 	}
 }
 

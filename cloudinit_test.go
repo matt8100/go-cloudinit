@@ -252,6 +252,32 @@ func TestUntypedValuesRender(t *testing.T) {
 	}
 }
 
+func TestValidateURI(t *testing.T) {
+	for value, want := range map[string]bool{
+		"https://a.example/x?y=%20#z":                 true,
+		"https://a.example/$releasever/os/":           true,
+		"http://[2001:db8::1]:8080/":                  true,
+		"http://my.example.com/{{ v1.instance_id }}/": true,
+		"https://{{ v1.region }}.example/":            true,
+		"https://a.example/a b":                       false,
+		"https://münchen.example/":                    false,
+		"https://a.example/{x}":                       false,
+		"https://a.example/a|b":                       false,
+		`http://a.example/\x`:                         false,
+		"file:///x y":                                 false,
+		"https://a.example/?q=%zz":                    false,
+		"https://a.example/[x]":                       false,
+		"https://a.example:80;x/":                     false,
+		"https://user:pw@a.example:8443/x":            true,
+		"https://a.example/#a#b":                      false,
+		"":                                            false,
+	} {
+		if got := validateURI(value); got != want {
+			t.Errorf("validateURI(%q) = %v, want %v", value, got, want)
+		}
+	}
+}
+
 func TestExplicitEmptyListsRender(t *testing.T) {
 	tests := []struct {
 		cfg  Config

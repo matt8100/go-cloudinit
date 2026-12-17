@@ -3,6 +3,7 @@ package cloudinit
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -27,9 +28,21 @@ func SupportedModuleSet() map[string]struct{} {
 	return modules
 }
 
+// uriPattern is the RFC 3986 syntax, which url.Parse does not check in full.
+var uriPattern = regexp.MustCompile(strings.ReplaceAll(`^[A-Za-z][A-Za-z0-9+.-]*:`+
+	`(?://(?:(?:CHAR|:)*@)?(?:\[[0-9A-Fa-f:.]+\]|CHAR*)(?::[0-9]*)?(?:/(?:CHAR|[:@/])*)?`+
+	`|/?(?:(?:CHAR|[:@])(?:CHAR|[:@/])*)?)`+
+	`(?:\?(?:CHAR|[:@/?])*)?(?:#(?:CHAR|[:@/?])*)?$`,
+	"CHAR", `(?:[A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})`))
+
+// jinjaPattern matches the template expressions cloud-init expands in user data
+// that starts with "## template: jinja".
+var jinjaPattern = regexp.MustCompile(`\{\{[^{}]*\}\}`)
+
 func validateURI(v string) bool {
+	v = jinjaPattern.ReplaceAllLiteralString(v, "x")
 	parsed, err := url.Parse(v)
-	if err != nil || parsed.Scheme == "" {
+	if err != nil || !uriPattern.MatchString(v) {
 		return false
 	}
 	if parsed.Scheme == "file" {

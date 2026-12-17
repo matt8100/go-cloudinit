@@ -2,7 +2,6 @@ package cloudinit
 
 import (
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 )
@@ -247,8 +246,7 @@ func validateNullableHTTPURI(errs *ValidationErrors, path string, value *Nullabl
 		errs.add(path, "must be an absolute URI")
 		return
 	}
-	parsed, err := url.Parse(*value.String)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+	if scheme, _, _ := strings.Cut(strings.ToLower(*value.String), ":"); scheme != "http" && scheme != "https" {
 		errs.add(path, "must use http or https")
 	}
 }

@@ -167,6 +167,7 @@ func validateWireGuard(errs *ValidationErrors, config *WireGuardConfig) {
 var ntpHostnamePattern = regexp.MustCompile(`^(?:[0-9A-Za-z](?:[0-9A-Za-z-]{0,61}[0-9A-Za-z])?(?:\.|$))+$`)
 
 func validNTPHostname(value string) bool {
+	value = jinjaPattern.ReplaceAllLiteralString(value, "x")
 	return net.ParseIP(value) != nil ||
 		len(strings.TrimSuffix(value, ".")) <= 253 && ntpHostnamePattern.MatchString(value)
 }

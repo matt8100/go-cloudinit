@@ -178,7 +178,8 @@ func (v NullableString) MarshalYAML() (any, error) {
 // RawObject represents an untyped YAML object subtree.
 type RawObject map[string]any
 
-// CommandMap maps names to command definitions.
+// CommandMap maps names to command definitions. cloud-init runs them in the string order
+// of their names, so "10" runs before "9"; use names of equal length such as "01".
 type CommandMap map[string]Command
 
 // CommandCollection represents either a list or map of commands.

@@ -142,10 +142,9 @@ func validateRandomSeed(errs *ValidationErrors, config *RandomSeedConfig) {
 	default:
 		errs.add("random_seed.encoding", "unsupported encoding")
 	}
-	if valueTrue(config.CommandRequired) && len(config.Command) == 0 {
-		errs.add("random_seed.command", "command is required when command_required is true")
+	if len(config.Command) > 0 || valueTrue(config.CommandRequired) {
+		validateExecutable(errs, "random_seed.command", config.Command)
 	}
-	validateNonEmptyStrings(errs, "random_seed.command", config.Command, "command entries must be non-empty")
 }
 
 func validateWireGuard(errs *ValidationErrors, config *WireGuardConfig) {

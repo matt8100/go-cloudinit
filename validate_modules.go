@@ -22,6 +22,7 @@ func mapKeyPath(path, key string) string {
 }
 
 var yumRepoIDPattern = regexp.MustCompile(`^[0-9a-zA-Z _-]+$`)
+var permissionsPattern = regexp.MustCompile(`^(?:0o)?[0-7]+$`)
 var yumOptionNamePattern = regexp.MustCompile(`^[0-9a-zA-Z_]+$`)
 
 func countTrue(conditions ...bool) int {
@@ -402,9 +403,18 @@ func validateCommand(errs *ValidationErrors, path string, cmd Command, allowNull
 		}
 	case cmd.String != "" && len(cmd.Args) == 0:
 	case cmd.String == "" && len(cmd.Args) > 0:
-		validateNonEmptyStrings(errs, path, cmd.Args, "command arguments must be non-empty")
+		validateExecutable(errs, path, cmd.Args)
 	default:
 		errs.add(path, "must define exactly one of String, Args, or Null")
+	}
+}
+
+// validateExecutable requires the first argument; later ones may be empty strings.
+func validateExecutable(errs *ValidationErrors, path string, args []string) {
+	if len(args) == 0 {
+		errs.add(path, "command is required")
+	} else if args[0] == "" {
+		errs.add(formatIndex(path, 0), "command must be non-empty")
 	}
 }
 
@@ -416,6 +426,9 @@ func validateWriteFiles(errs *ValidationErrors, files []WriteFile) {
 		case "", "gz", "gzip", "gz+base64", "gzip+base64", "gz+b64", "gzip+b64", "b64", "base64", "text/plain":
 		default:
 			errs.add(path+".encoding", "unsupported encoding")
+		}
+		if file.Permissions != "" && !permissionsPattern.MatchString(file.Permissions) {
+			errs.add(path+".permissions", "must be an octal mode such as 0644; cloud-init replaces others with its default")
 		}
 		if file.Source != nil {
 			if file.Source.URI == "" {

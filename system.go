@@ -7,6 +7,7 @@ type PhoneHomeField string
 
 // PhoneHomeField values supported by cloud-init.
 const (
+	// PhoneHomeAll is not valid inside PhoneHomePost.Fields; use PhoneHomeAllFields.
 	PhoneHomeAll           PhoneHomeField = "all"
 	PhoneHomePubKeyRSA     PhoneHomeField = "pub_key_rsa"
 	PhoneHomePubKeyECDSA   PhoneHomeField = "pub_key_ecdsa"

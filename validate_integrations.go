@@ -6,7 +6,8 @@ import (
 	"strings"
 )
 
-var rsyslogRemotePattern = regexp.MustCompile(`^(@{0,2})(?:\[([^\]]*)\]|([^:]*))(?::([0-9]+))?$`)
+var rsyslogCommentPattern = regexp.MustCompile(` *#+ *`)
+var rsyslogRemotePattern = regexp.MustCompile(`^(@{0,2})(?:\[([^\]]*)\]|([^:\[\s]*))(?::([0-9]+))?$`)
 var landscapeTagsPattern = regexp.MustCompile(`^[-_0-9a-zA-Z]+(,[-_0-9a-zA-Z]+)*$`)
 
 func validateIntegrationModules(errs *ValidationErrors, cfg Config) {
@@ -21,6 +22,9 @@ func validateIntegrationModules(errs *ValidationErrors, cfg Config) {
 	validatePuppet(errs, cfg.Puppet)
 	validateRHSubscription(errs, cfg.RHSubscription)
 	validateRsyslog(errs, cfg.Rsyslog)
+	if salt := cfg.SaltMinion; salt != nil && (salt.PublicKey == "") != (salt.PrivateKey == "") {
+		errs.add("salt_minion", "public_key and private_key must be provided together")
+	}
 	if cfg.UbuntuPro != nil && cfg.UbuntuPro.Config != nil {
 		validateInlineMapKeys(errs, "ubuntu_pro.config", cfg.UbuntuPro.Config.Extra, *cfg.UbuntuPro.Config)
 		validateNullableHTTPURI(errs, "ubuntu_pro.config.http_proxy", cfg.UbuntuPro.Config.HTTPProxy)
@@ -48,8 +52,13 @@ func validateAnsible(errs *ValidationErrors, config *AnsibleConfig) {
 		validateRequired(errs, "ansible.pull", "url", config.Pull.URL)
 		validateRequired(errs, "ansible.pull", "playbook_name", config.Pull.PlaybookName)
 	}
-	if config.Galaxy != nil && len(config.Galaxy.Actions) == 0 {
-		errs.add("ansible.galaxy.actions", "actions is required")
+	if config.Galaxy != nil {
+		if len(config.Galaxy.Actions) == 0 {
+			errs.add("ansible.galaxy.actions", "actions is required")
+		}
+		for i, action := range config.Galaxy.Actions {
+			validateExecutable(errs, formatIndex("ansible.galaxy.actions", i), action)
+		}
 	}
 	if config.SetupController != nil {
 		if len(config.SetupController.Repositories) == 0 && len(config.SetupController.RunAnsible) == 0 {
@@ -152,11 +161,11 @@ func validateLXD(errs *ValidationErrors, config *LXDConfig) {
 		if config.Bridge.MTU != nil && *config.Bridge.MTU < -1 {
 			errs.add("lxd.bridge.mtu", "mtu must be greater than or equal to -1")
 		}
-		if config.Bridge.IPv4Address != "" && config.Bridge.IPv4Netmask == nil {
-			errs.add("lxd.bridge.ipv4_netmask", "ipv4_netmask is required when ipv4_address is set")
+		if config.Bridge.IPv4Address != "" && (config.Bridge.IPv4Netmask == nil || *config.Bridge.IPv4Netmask <= 0) {
+			errs.add("lxd.bridge.ipv4_netmask", "a positive ipv4_netmask is required when ipv4_address is set")
 		}
-		if config.Bridge.IPv6Address != "" && config.Bridge.IPv6Netmask == nil {
-			errs.add("lxd.bridge.ipv6_netmask", "ipv6_netmask is required when ipv6_address is set")
+		if config.Bridge.IPv6Address != "" && (config.Bridge.IPv6Netmask == nil || *config.Bridge.IPv6Netmask <= 0) {
+			errs.add("lxd.bridge.ipv6_netmask", "a positive ipv6_netmask is required when ipv6_address is set")
 		}
 	}
 }
@@ -207,6 +216,9 @@ func validateRsyslog(errs *ValidationErrors, config *RsyslogConfig) {
 	}
 	for _, name := range sortedKeys(config.Remotes) {
 		remote := config.Remotes[name]
+		if remote == "" {
+			continue // cloud-init skips empty remotes
+		}
 		if err := validateRsyslogRemote(remote); err != nil {
 			errs.add("rsyslog.remotes."+name, err.Error())
 		}
@@ -215,16 +227,19 @@ func validateRsyslog(errs *ValidationErrors, config *RsyslogConfig) {
 }
 
 func validateRsyslogRemote(line string) error {
-	if line == "" {
-		return fmt.Errorf("remote target is required")
+	parts := rsyslogCommentPattern.Split(line, -1)
+	if len(parts) > 2 {
+		return fmt.Errorf("must contain at most one comment")
 	}
-
-	target, _, _ := strings.Cut(line, "#")
-	tokens := strings.Fields(target)
+	tokens := strings.Fields(parts[0])
 	if len(tokens) != 1 && len(tokens) != 2 {
 		return fmt.Errorf("invalid remote target")
 	}
-	match := rsyslogRemotePattern.FindStringSubmatch(tokens[len(tokens)-1])
+	target := parts[0]
+	if len(tokens) == 2 {
+		target = tokens[1] // the first token is the filter
+	}
+	match := rsyslogRemotePattern.FindStringSubmatch(target)
 	if match == nil {
 		return fmt.Errorf("invalid remote target")
 	}

@@ -769,6 +769,8 @@ func TestValidateReportsExactPaths(t *testing.T) {
 			"ansible.setup_controller.run_ansible[1].poll", "ansible.setup_controller.run_ansible[1].forks"}},
 		{"wireguard", Config{WireGuard: &WireGuardConfig{Interfaces: []WireGuardInterface{{}}, ReadinessProbe: []string{"x", "x"}}},
 			[]string{"wireguard.interfaces[0].name", "wireguard.interfaces[0].config_path", "wireguard.interfaces[0].content", "wireguard.readinessprobe[1]"}},
+		{"rsyslog invalid", Config{Rsyslog: &RsyslogConfig{ServiceReloadCommand: &StringOrStringSlice{}, Remotes: map[string]string{"bad": "@@", "unset": ""}, Packages: []string{"rsyslog", "rsyslog"}}},
+			[]string{"rsyslog.service_reload_command", "rsyslog.remotes.bad", "rsyslog.packages[1]"}},
 		{"spacewalk without server", Config{Spacewalk: &SpacewalkConfig{ActivationKey: "x"}}, nil},
 		{"landscape without client", Config{Landscape: &LandscapeConfig{}}, []string{"landscape.client"}},
 		{"landscape tags", Config{Landscape: &LandscapeConfig{Client: &LandscapeClient{AccountName: "a", ComputerTitle: "b", Tags: "bad tag"}}}, []string{"landscape.client.tags"}},
@@ -784,6 +786,8 @@ func TestValidateReportsExactPaths(t *testing.T) {
 			[]string{"ubuntu_pro.config.http_proxy", "ubuntu_pro.config.https_proxy"}},
 		{"ntp types", Config{NTP: &NTPConfig{"enabled": "no", "servers": []any{1}, "ntp_client": "bogus", "config": map[string]any{"confpath": "/x"}, "pools": []string{"http://bad"}}},
 			[]string{"ntp.enabled", "ntp.servers[0]", "ntp.ntp_client", "ntp.pools[0]"}},
+		{"ntp custom client", Config{NTP: &NTPConfig{"ntp_client": "mine", "config": map[string]any{
+			"confpath": "/etc/mine.conf", "check_exe": "mined", "packages": []string{"mine"}, "service_name": "mine", "template": "x"}}}, nil},
 		{"ntp custom client without config", Config{NTP: &NTPConfig{"ntp_client": "mine"}}, []string{"ntp.ntp_client"}},
 		{"ntp named map", Config{NTP: &NTPConfig{"config": map[string]string{"check_exe": "ntpd"}}}, nil},
 		{"ntp duplicates", Config{NTP: &NTPConfig{"servers": []string{"a", "a"}, "pools": []string{"a", "a"}, "peers": []string{"a", "a"}, "allow": []string{"a", "a"},
@@ -799,6 +803,7 @@ func TestValidateReportsExactPaths(t *testing.T) {
 			[]string{"yum_repos.a.baseurl", "yum_repos.a.name", "yum_repos.a.password"}},
 		{"ntp custom client empty values", Config{NTP: &NTPConfig{"ntp_client": "mine", "config": map[string]any{
 			"confpath": "/x", "check_exe": "mined", "packages": []string{}, "service_name": "mine", "template": ""}}}, []string{"ntp.ntp_client"}},
+		{"ntp empty confpath", Config{NTP: &NTPConfig{"config": map[string]any{"confpath": ""}}}, []string{"ntp.config.confpath"}},
 		{"locale unset", Config{Locale: &LocaleValue{}}, []string{"locale"}},
 		{"packages", Config{Packages: []PackageEntry{Package(""), APTPackages(PackageSpec{}), SnapPackages(PackageSpec{}), APTPackages(), {}}},
 			[]string{"packages[0]", "packages[1].apt[0]", "packages[2].snap[0]", "packages[3]", "packages[4]"}},
@@ -831,6 +836,12 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"empty command argument", Config{RunCmd: []Command{ExecCommand("ssh-keygen", "-N", "")}}, nil},
 		{"write_files permissions", Config{WriteFiles: []WriteFile{{Path: "/a", Permissions: "0600"}, {Path: "/b", Permissions: "0o600"}, {Path: "/c", Permissions: "rw-------"}, {Path: "/d", Permissions: "0800"}}},
 			[]string{"write_files[2].permissions", "write_files[3].permissions"}},
+		{"values cloud-init drops", Config{
+			FSSetup: []FilesystemSetup{{Device: "/dev/sda", Filesystem: "ext4", Partition: &StringOrInt{Int: Int(-1)}}},
+			LXD:     &LXDConfig{Bridge: &LXDBridge{Mode: LXDBridgeModeNew, IPv4Address: "192.0.2.1", IPv4Netmask: Int(0), IPv6Address: "2001:db8::1", IPv6Netmask: Int(0)}},
+		}, []string{"fs_setup[0].partition", "lxd.bridge.ipv4_netmask", "lxd.bridge.ipv6_netmask"}},
+		{"ansible galaxy", ansibleWith(func(a *AnsibleConfig) { a.Galaxy = &AnsibleGalaxy{Actions: [][]string{{"ansible-galaxy"}, {}, {""}}} }),
+			[]string{"ansible.galaxy.actions[1]", "ansible.galaxy.actions[2][0]"}},
 		{"write_files source", Config{WriteFiles: []WriteFile{{Path: "/a", Source: &WriteFileSource{}}, {Path: "/b", Source: &WriteFileSource{URI: "file:relative"}}}},
 			[]string{"write_files[0].source.uri", "write_files[1].source.uri"}},
 		{"groups", Config{Groups: []GroupEntry{Group(""), Group("a", "")}}, []string{"groups[0]", "groups[1].members[0]"}},
@@ -861,6 +872,7 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"partition percentage", Config{DiskSetup: DiskSetupMap{"a": {Layout: &DiskLayout{Parts: []PartitionLayout{{Size: 50}, {Size: 101}}}}}}, []string{"disk_setup.a.layout[1]"}},
 		{"binary condition", Config{PowerState: &PowerState{Mode: PowerOff, Condition: ConditionString("\xff")}}, []string{"power_state.condition"}},
 		{"binary seed command", Config{RandomSeed: &RandomSeedConfig{Command: []string{"a", "\xff"}}}, []string{"random_seed.command[1]"}},
+		{"salt lone key", Config{SaltMinion: &SaltMinionConfig{PublicKey: "a"}}, []string{"salt_minion"}},
 		{"accepted variants", Config{
 			CACerts: &CACertsConfig{RemoveDefaults: Bool(false)},
 			NTP:     &NTPConfig{"servers": StringList{"a.example"}, "pools": []string{"{{ v1.region }}.ntp.example"}},
@@ -957,6 +969,10 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"puppet", Config{Puppet: &PuppetConfig{InstallType: "bad"}}, []string{"puppet.install_type"}},
 		{"rh_subscription mixed", Config{RHSubscription: &RHSubscriptionConfig{Username: "a", Org: "b", ServiceLevel: "x"}},
 			[]string{"rh_subscription", "rh_subscription", "rh_subscription", "rh_subscription.service-level"}},
+		{"rsyslog", Config{Rsyslog: &RsyslogConfig{ServiceReloadCommand: &StringOrStringSlice{String: "bad"}, Configs: []RsyslogConfigEntry{{}},
+			Remotes: map[string]string{"comment": "# only", "words": "a b c", "port": "host:bad",
+				"comments": "192.0.2.1 # x # y", "bracket": "[a", "proto": "@[a", "trailing": "10.0.0.1:514 ", "leading": " @10.0.0.1", "tab": "10.0.0.1:514\t# x"}}},
+			[]string{"rsyslog.service_reload_command", "rsyslog.configs[0].content", "rsyslog.remotes.comments", "rsyslog.remotes.bracket", "rsyslog.remotes.proto", "rsyslog.remotes.trailing", "rsyslog.remotes.leading", "rsyslog.remotes.tab", "rsyslog.remotes.comment", "rsyslog.remotes.words", "rsyslog.remotes.port"}},
 		{"rsyslog valid remotes", Config{Rsyslog: &RsyslogConfig{Remotes: map[string]string{
 			"filter": "*.* @@192.0.2.1:514 # main", "v6": "@[2001:db8::1]:514"}}}, nil},
 		{"ntp", Config{NTP: &NTPConfig{"servers": "a", "peers": []string{""}, "ntp_client": 1, "bogus": 1, "config": "x"}},

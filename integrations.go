@@ -206,6 +206,10 @@ type LXDInit struct {
 }
 
 // LXDBridge configures lxd.bridge.
+//
+// cloud-init 25.1.4 compares the NAT settings with the string "true", so on images
+// without debconf-based LXD an explicit true is ignored. Leave IPv4NAT nil to enable
+// IPv4 NAT, which is the default.
 type LXDBridge struct {
 	Mode           LXDBridgeMode `yaml:"mode,omitempty"`
 	Name           string        `yaml:"name,omitempty"`

@@ -199,7 +199,13 @@ func validateNTP(errs *ValidationErrors, cfg *NTPConfig) {
 			switch client {
 			case "", "auto", "chrony", "ntp", "ntpdate", "openntpd", "systemd-timesyncd":
 			default:
-				errs.add("ntp.ntp_client", fmt.Sprintf("unsupported ntp client %q", client))
+				config, _ := asStringKeyMap((*cfg)["config"])
+				for _, required := range []string{"check_exe", "confpath", "packages", "service_name", "template"} {
+					if value, ok := config[required]; !ok || plainScalar(value) == "" {
+						errs.add("ntp.ntp_client", fmt.Sprintf("client %q is not built in and requires a non-empty config.%s", client, required))
+						break
+					}
+				}
 			}
 		case "enabled":
 			if _, ok := value.(bool); !ok {
@@ -227,8 +233,10 @@ func validateNTPClientConfig(errs *ValidationErrors, path string, value any) {
 		item := plainScalar(config[key])
 		switch key {
 		case "confpath", "check_exe", "service_name", "template":
-			if _, ok := item.(string); !ok {
+			if text, ok := item.(string); !ok {
 				errs.add(path+"."+key, "must be a string")
+			} else if key == "confpath" && text == "" {
+				errs.add(path+"."+key, "must be non-empty")
 			}
 		case "packages":
 			items := validateStringListValue(errs, path+".packages", item, 0)

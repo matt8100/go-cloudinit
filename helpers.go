@@ -3,7 +3,6 @@ package cloudinit
 import (
 	"fmt"
 	"net/url"
-	"slices"
 	"strings"
 )
 
@@ -97,17 +96,7 @@ func IntStringValue(v string) *IntBoolStringValue {
 
 // MarshalYAML implements yaml.Marshaler.
 func (v IntBoolStringValue) MarshalYAML() (any, error) {
-	count := 0
-	if v.Int != nil {
-		count++
-	}
-	if v.Bool != nil {
-		count++
-	}
-	if v.String != "" {
-		count++
-	}
-	if count > 1 {
+	if countTrue(v.Int != nil, v.Bool != nil, v.String != "") > 1 {
 		return nil, fmt.Errorf("must define exactly one of Int, Bool, or String")
 	}
 	switch {
@@ -135,8 +124,6 @@ func (v StringOrStringSlice) MarshalYAML() (any, error) {
 		return v.String, nil
 	case v.String == "" && len(v.List) > 0:
 		return v.List, nil
-	case v.String == "" && len(v.List) == 0:
-		return nil, fmt.Errorf("must define either String or List")
 	default:
 		return nil, fmt.Errorf("must define either String or List")
 	}
@@ -155,8 +142,6 @@ func (v StringOrInt) MarshalYAML() (any, error) {
 		return v.String, nil
 	case v.String == "" && v.Int != nil:
 		return *v.Int, nil
-	case v.String == "" && v.Int == nil:
-		return nil, fmt.Errorf("must define either String or Int")
 	default:
 		return nil, fmt.Errorf("must define either String or Int")
 	}
@@ -181,12 +166,10 @@ func NullSetting() *NullableString {
 // MarshalYAML implements yaml.Marshaler.
 func (v NullableString) MarshalYAML() (any, error) {
 	switch {
-	case v.String != nil && !v.Null:
+	case v.String == nil:
+		return nil, nil
+	case !v.Null:
 		return *v.String, nil
-	case v.String == nil && v.Null:
-		return nil, nil
-	case v.String == nil && !v.Null:
-		return nil, nil
 	default:
 		return nil, fmt.Errorf("must define either String or Null")
 	}
@@ -358,7 +341,3 @@ const (
 	SSHKeyED25519 SSHKeyType = "ed25519"
 	SSHKeyRSA     SSHKeyType = "rsa"
 )
-
-func validSSHKeyType(t SSHKeyType) bool {
-	return slices.Contains([]SSHKeyType{SSHKeyECDSA, SSHKeyED25519, SSHKeyRSA}, t)
-}

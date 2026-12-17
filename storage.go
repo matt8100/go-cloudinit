@@ -34,11 +34,9 @@ type MountDefaults [6]*string
 func (m MountDefaults) MarshalYAML() (any, error) {
 	values := make([]any, len(m))
 	for i, v := range m {
-		if v == nil {
-			values[i] = nil
-			continue
+		if v != nil {
+			values[i] = *v
 		}
-		values[i] = *v
 	}
 	return values, nil
 }

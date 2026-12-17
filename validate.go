@@ -1,36 +1,11 @@
 package cloudinit
 
-import "regexp"
-
-var (
-	validWriteFileEncodings = map[string]struct{}{
-		"gz":          {},
-		"gzip":        {},
-		"gz+base64":   {},
-		"gzip+base64": {},
-		"gz+b64":      {},
-		"gzip+b64":    {},
-		"b64":         {},
-		"base64":      {},
-		"text/plain":  {},
-	}
-	validRandomSeedEncodings = map[string]struct{}{
-		"raw":    {},
-		"base64": {},
-		"b64":    {},
-		"gzip":   {},
-		"gz":     {},
-	}
-	validPhoneHomeFields = map[PhoneHomeField]struct{}{
-		PhoneHomePubKeyRSA:     {},
-		PhoneHomePubKeyECDSA:   {},
-		PhoneHomePubKeyED25519: {},
-		PhoneHomeInstanceID:    {},
-		PhoneHomeHostname:      {},
-		PhoneHomeFQDN:          {},
-	}
-	sizePattern = regexp.MustCompile(`^([0-9]+)?\.?[0-9]+[BKMGT]$`)
+import (
+	"regexp"
+	"slices"
 )
+
+var sizePattern = regexp.MustCompile(`^([0-9]+)?\.?[0-9]+[BKMGT]$`)
 
 // Validate checks the config for schema and runtime-shape errors.
 func (c Config) Validate() error {
@@ -70,16 +45,10 @@ func (c Config) Validate() error {
 }
 
 func validateConfigExtra(errs *ValidationErrors, extra RawObject) {
-	if extra == nil {
-		return
-	}
-	modules := SupportedModuleSet()
 	for name := range extra {
 		if name == "" {
 			errs.add("extra", "extension names must be non-empty")
-			continue
-		}
-		if _, supported := modules[name]; supported {
+		} else if slices.Contains(SupportedModules, name) {
 			errs.add("extra."+name, "conflicts with a supported module")
 		}
 	}

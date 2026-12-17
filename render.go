@@ -32,10 +32,7 @@ func (c Config) Render() ([]byte, error) {
 // String renders the config and returns it as a string.
 func (c Config) String() (string, error) {
 	out, err := c.Render()
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
+	return string(out), err
 }
 
 // TrimmedYAML returns YAML text with surrounding whitespace removed.

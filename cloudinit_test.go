@@ -777,6 +777,8 @@ func TestValidateReportsExactPaths(t *testing.T) {
 			[]string{"ntp.servers[1]", "ntp.pools[1]", "ntp.peers[1]", "ntp.allow[1]", "ntp.config.packages[1]"}},
 		{"extra empty name", Config{Extra: RawObject{"": 1}}, []string{"extra"}},
 		{"locale both", Config{Locale: &LocaleValue{Name: "C", Enabled: Bool(true)}}, []string{"locale"}},
+		{"binary commands", Config{RunCmd: []Command{ShellCommand("echo \xff"), ExecCommand("echo", "\xff")}, WriteFiles: []WriteFile{{Path: "/a", Content: "\x1f\x8b\xff"}}},
+			[]string{"runcmd[0]", "runcmd[1][1]"}},
 		{"ntp custom client empty values", Config{NTP: &NTPConfig{"ntp_client": "mine", "config": map[string]any{
 			"confpath": "/x", "check_exe": "mined", "packages": []string{}, "service_name": "mine", "template": ""}}}, []string{"ntp.ntp_client"}},
 		{"locale unset", Config{Locale: &LocaleValue{}}, []string{"locale"}},
@@ -824,6 +826,8 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"ssh_keys valid", Config{SSHKeys: &SSHKeys{RSACertificate: "x"}}, nil},
 		{"ca_certs", Config{CACerts: &CACertsConfig{}}, []string{"ca_certs"}},
 		{"ca_certs empty entry", Config{CACerts: &CACertsConfig{Trusted: []string{""}}}, []string{"ca_certs.trusted[0]"}},
+		{"binary condition", Config{PowerState: &PowerState{Mode: PowerOff, Condition: ConditionString("\xff")}}, []string{"power_state.condition"}},
+		{"binary seed command", Config{RandomSeed: &RandomSeedConfig{Command: []string{"a", "\xff"}}}, []string{"random_seed.command[1]"}},
 		{"ssh_pwauth unchanged", Config{SSHPWAuth: StringValue("Unchanged")}, nil},
 		{"swap", Config{Swap: &SwapDefinition{Size: &SizeOrValue{}, MaxSize: AutoSize()}}, []string{"swap.size", "swap.maxsize"}},
 		{"swap values", Config{Swap: &SwapDefinition{Size: HumanSize("1 GB"), MaxSize: BytesSize(-1)}}, []string{"swap.size", "swap.maxsize"}},

@@ -177,7 +177,7 @@ func validateNTP(errs *ValidationErrors, cfg *NTPConfig) {
 		return
 	}
 	for _, key := range sortedKeys(*cfg) {
-		value := (*cfg)[key]
+		value := plainScalar((*cfg)[key])
 		switch key {
 		case "pools", "servers", "peers":
 			items := validateStringListValue(errs, "ntp."+key, value, 0)
@@ -224,7 +224,7 @@ func validateNTPClientConfig(errs *ValidationErrors, path string, value any) {
 		return
 	}
 	for _, key := range sortedKeys(config) {
-		item := config[key]
+		item := plainScalar(config[key])
 		switch key {
 		case "confpath", "check_exe", "service_name", "template":
 			if _, ok := item.(string); !ok {

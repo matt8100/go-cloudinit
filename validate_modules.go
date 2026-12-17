@@ -100,6 +100,19 @@ func asStringKeyMap(value any) (map[string]any, bool) {
 	return out, true
 }
 
+// plainScalar unwraps pointers and named types, so that untyped maps accept the same
+// strings and booleans that yaml.v3 writes. It returns other values unchanged.
+func plainScalar(value any) any {
+	switch rv := reflect.Indirect(reflect.ValueOf(value)); rv.Kind() {
+	case reflect.String:
+		return rv.String()
+	case reflect.Bool:
+		return rv.Bool()
+	default:
+		return value
+	}
+}
+
 // validateInlineMapKeys rejects inlined keys that shadow a yaml-tagged field of owner.
 func validateInlineMapKeys(errs *ValidationErrors, path string, inline map[string]any, owner any) {
 	for _, field := range reflect.VisibleFields(reflect.TypeOf(owner)) {
@@ -116,7 +129,7 @@ func validateScalarMapValues(errs *ValidationErrors, path string, values map[str
 			errs.add(path, "property names must be non-empty")
 			continue
 		}
-		switch reflect.ValueOf(values[key]).Kind() {
+		switch reflect.Indirect(reflect.ValueOf(values[key])).Kind() {
 		case reflect.Bool, reflect.String,
 			reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
@@ -144,26 +157,27 @@ func validateCommandCollection(errs *ValidationErrors, path string, value *Comma
 	}
 }
 
+// validateStringListValue returns the list, or nil if any item is not a string, so that
+// the indexes of the result match the document.
 func validateStringListValue(errs *ValidationErrors, path string, value any, minItems int) []string {
-	var items []string
-	switch v := value.(type) {
-	case []string:
-		items = v
-	case []any:
-		items = make([]string, 0, len(v))
-		for i, item := range v {
-			s, ok := item.(string)
-			if !ok {
-				errs.add(formatIndex(path, i), "must be a string")
-				continue
-			}
-			items = append(items, s)
-		}
-	default:
+	list := reflect.ValueOf(value)
+	if list.Kind() != reflect.Slice {
 		errs.add(path, "must be an array of strings")
 		return nil
 	}
+	items := make([]string, 0, list.Len())
+	for i := range list.Len() {
+		item, ok := plainScalar(list.Index(i).Interface()).(string)
+		if !ok {
+			errs.add(formatIndex(path, i), "must be a string")
+			continue
+		}
+		items = append(items, item)
+	}
 
+	if len(items) < list.Len() {
+		return nil
+	}
 	if len(items) < minItems {
 		errs.add(path, fmt.Sprintf("must define at least %d item(s)", minItems))
 	}
@@ -261,7 +275,7 @@ func validateAPTMirrors(errs *ValidationErrors, path string, mirrors []APTMirror
 	for i, mirror := range mirrors {
 		itemPath := formatIndex(path, i)
 		for _, key := range sortedKeys(mirror) {
-			value := mirror[key]
+			value := plainScalar(mirror[key])
 			switch key {
 			case "arches":
 				validateStringListValue(errs, itemPath+".arches", value, 1)

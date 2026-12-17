@@ -828,7 +828,13 @@ func TestValidateReportsExactPaths(t *testing.T) {
 		{"ca_certs empty entry", Config{CACerts: &CACertsConfig{Trusted: []string{""}}}, []string{"ca_certs.trusted[0]"}},
 		{"binary condition", Config{PowerState: &PowerState{Mode: PowerOff, Condition: ConditionString("\xff")}}, []string{"power_state.condition"}},
 		{"binary seed command", Config{RandomSeed: &RandomSeedConfig{Command: []string{"a", "\xff"}}}, []string{"random_seed.command[1]"}},
+		{"ntp index after wrong type", Config{NTP: &NTPConfig{"servers": []any{1, "a.example", "a_b"}}}, []string{"ntp.servers[0]"}},
 		{"ssh_pwauth unchanged", Config{SSHPWAuth: StringValue("Unchanged")}, nil},
+		{"untyped pointers", Config{
+			NTP: &NTPConfig{"enabled": Bool(true), "ntp_client": StringPtr("chrony"), "servers": []*string{StringPtr("a.example")}},
+			APT: &APTConfig{Primary: []APTMirrorConfig{{"arches": []string{"default"}, "uri": StringPtr("https://a.example"), "search_dns": Bool(true)}}},
+		}, nil},
+		{"ntp list types", Config{NTP: &NTPConfig{"servers": []int{1}, "pools": []any{"a.example", nil, 1}}}, []string{"ntp.pools[1]", "ntp.pools[2]", "ntp.servers[0]"}},
 		{"swap", Config{Swap: &SwapDefinition{Size: &SizeOrValue{}, MaxSize: AutoSize()}}, []string{"swap.size", "swap.maxsize"}},
 		{"swap values", Config{Swap: &SwapDefinition{Size: HumanSize("1 GB"), MaxSize: BytesSize(-1)}}, []string{"swap.size", "swap.maxsize"}},
 		{"disks", Config{DeviceAliases: map[string]string{"a": ""}, DiskSetup: DiskSetupMap{"b": {}, "c": {TableType: "bad", Layout: RemoveLayout()}}},

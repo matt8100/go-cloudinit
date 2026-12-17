@@ -33,10 +33,20 @@ func (c Config) Validate() error {
 	validateWriteFiles(&errs, c.WriteFiles)
 	validateGroups(&errs, c.Groups)
 	validateUserEntry(&errs, "user", c.User)
+	if c.User != nil && len(c.User.SSHImportID) > 0 {
+		errs.add("user.ssh_import_id", "cloud-init ignores it for the default user; use the top-level ssh_import_id")
+	}
 	for i := range c.Users {
 		validateUserEntry(&errs, formatIndex("users", i), &c.Users[i])
+		if c.Users[i].Name == "default" && len(c.Users[i].SSHImportID) > 0 {
+			errs.add(formatIndex("users", i)+".ssh_import_id", "cloud-init ignores it for the default user; use the top-level ssh_import_id")
+		}
 	}
+	validateSnapUsers(&errs, c.User, c.Users)
 	validateChPasswd(&errs, c.ChPasswd)
+	if c.Password != "" && c.ChPasswd != nil && len(c.ChPasswd.Users) > 0 {
+		errs.add("password", "cloud-init ignores it when chpasswd.users is set; add the user there")
+	}
 	validateSSH(&errs, c)
 	validateCACerts(&errs, c.CACerts)
 	validateMounts(&errs, c.Mounts, c.MountDefaultFields, c.Swap)

@@ -24,7 +24,8 @@ func (g GroupEntry) MarshalYAML() (any, error) {
 	return map[string]any{g.Name: g.Members}, nil
 }
 
-// UserEntry represents one user or user reference.
+// UserEntry represents one user or user reference. Empty strings are omitted, so it
+// cannot express the blank password that cloud-init reads from plain_text_passwd: "".
 type UserEntry struct {
 	Name              string   `yaml:"name,omitempty"`
 	SnapUser          string   `yaml:"snapuser,omitempty"`
@@ -62,12 +63,18 @@ type UserList []UserEntry
 // IsZero implements yaml.IsZeroer.
 func (l UserList) IsZero() bool { return l == nil }
 
-// DefaultUserReference returns a pointer to a reference-style user entry.
+// DefaultUserReference returns a reference-style entry for Config.User. cloud-init
+// renames the image's default user to name, so name is the new account name and not
+// the literal "default". To keep the default user, add UserReference("default") to
+// Config.Users instead.
+//
+// cloud-init deprecates this form in favor of the equivalent &UserEntry{Name: name}.
 func DefaultUserReference(name string) *UserEntry {
 	return &UserEntry{Reference: name}
 }
 
-// UserReference returns a reference-style user entry.
+// UserReference returns a reference-style user entry. In Config.Users, the name
+// "default" stands for the image's default user.
 func UserReference(name string) UserEntry {
 	return UserEntry{Reference: name}
 }
@@ -106,7 +113,8 @@ const (
 	PasswordTypeRandom PasswordType = "RANDOM"
 )
 
-// PasswordUser represents one chpasswd.users entry.
+// PasswordUser represents one chpasswd.users entry. cloud-init treats Password as a
+// hash when Type is empty; set PasswordTypeText for plain text.
 type PasswordUser struct {
 	Name     string       `yaml:"name,omitempty"`
 	Type     PasswordType `yaml:"type,omitempty"`

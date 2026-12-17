@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func formatIndex(path string, index int) string {
@@ -215,6 +216,9 @@ func validateLocale(errs *ValidationErrors, value *LocaleValue) {
 	}
 	validateEither(errs, "locale", value.Name != "", value.Enabled != nil,
 		"must define either Name or Enabled", "cannot define both Name and Enabled")
+	if value.Name == "" && valueTrue(value.Enabled) {
+		errs.add("locale", "true is not a locale; set Name, or false to disable")
+	}
 }
 
 func validatePackages(errs *ValidationErrors, packages []PackageEntry) {
@@ -488,6 +492,23 @@ func validateGroups(errs *ValidationErrors, groups []GroupEntry) {
 	}
 }
 
+// validateSnapUsers rejects entries that cloud-init would merge: it names every snapuser
+// entry "default", the same as the image's default user.
+func validateSnapUsers(errs *ValidationErrors, user *UserEntry, users []UserEntry) {
+	taken := user != nil || slices.ContainsFunc(users, func(entry UserEntry) bool {
+		return entry.Reference == "default" || entry.Name == "default"
+	})
+	for i, entry := range users {
+		if entry.SnapUser == "" || entry.Name != "" {
+			continue
+		}
+		if taken {
+			errs.add(formatIndex("users", i)+".snapuser", "cannot be combined with the default user or another snapuser; cloud-init merges them into one user")
+		}
+		taken = true
+	}
+}
+
 func validateUserEntry(errs *ValidationErrors, path string, entry *UserEntry) {
 	if entry == nil {
 		return
@@ -503,6 +524,16 @@ func validateUserEntry(errs *ValidationErrors, path string, entry *UserEntry) {
 	}
 	if entry.Name != "" && entry.SnapUser != "" {
 		errs.add(path, "name and snapuser are mutually exclusive")
+	}
+	validateNonEmptyStrings(errs, path+".doas", entry.Doas, "doas rules must be non-empty")
+	validateNonEmptyStrings(errs, path+".groups", entry.Groups, "group names must be non-empty")
+	validateNonEmptyStrings(errs, path+".ssh_authorized_keys", entry.SSHAuthorizedKeys, "SSH keys must be non-empty")
+	validateNonEmptyStrings(errs, path+".ssh_import_id", entry.SSHImportID, "SSH import IDs must be non-empty")
+	validateNonEmptyStrings(errs, path+".sudo", entry.Sudo, "sudo rules must be non-empty")
+	if entry.ExpireDate != "" {
+		if date, err := time.Parse(time.DateOnly, entry.ExpireDate); err != nil || date.Year() < 1 {
+			errs.add(path+".expiredate", "must be a date in YYYY-MM-DD form")
+		}
 	}
 	if valueTrue(entry.SSHRedirectUser) {
 		if len(entry.SSHAuthorizedKeys) > 0 {
@@ -554,6 +585,9 @@ func validateChPasswd(errs *ValidationErrors, config *ChPasswd) {
 }
 
 func validateSSH(errs *ValidationErrors, cfg Config) {
+	if cfg.SSHGenKeyTypes != nil && len(cfg.SSHGenKeyTypes) == 0 {
+		errs.add("ssh_genkeytypes", "must define at least one key type")
+	}
 	for i, keyType := range cfg.SSHGenKeyTypes {
 		switch keyType {
 		case SSHKeyECDSA, SSHKeyED25519, SSHKeyRSA:
@@ -566,6 +600,11 @@ func validateSSH(errs *ValidationErrors, cfg Config) {
 	if auth := cfg.SSHPWAuth; auth != nil {
 		validateEither(errs, "ssh_pwauth", auth.Bool != nil, auth.String != "",
 			"must define either Bool or String", "cannot define both Bool and String")
+		switch strings.ToLower(strings.TrimSpace(auth.String)) {
+		case "", "true", "1", "on", "yes", "false", "0", "off", "no", "unchanged":
+		default:
+			errs.add("ssh_pwauth", "must be a boolean, yes, no, or unchanged; cloud-init ignores other values")
+		}
 	}
 	if cfg.SSHKeys != nil && *cfg.SSHKeys == (SSHKeys{}) {
 		errs.add("ssh_keys", "must define at least one host key value")
@@ -581,7 +620,7 @@ func validateCACerts(errs *ValidationErrors, ca *CACertsConfig) {
 	if ca == nil {
 		return
 	}
-	if !valueTrue(ca.RemoveDefaults) && len(ca.Trusted) == 0 {
+	if ca.RemoveDefaults == nil && len(ca.Trusted) == 0 {
 		errs.add("ca_certs", "must define trusted certificates or remove_defaults")
 	}
 	validateNonEmptyStrings(errs, "ca_certs.trusted", ca.Trusted, "trusted certificates must be non-empty")

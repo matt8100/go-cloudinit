@@ -56,6 +56,7 @@ func valueTrue(v *bool) bool {
 }
 
 // BoolOrStringValue represents a YAML value that may be either a bool or string.
+// cloud-init deprecates the string form of ssh_pwauth.
 type BoolOrStringValue struct {
 	Bool   *bool
 	String string
@@ -251,7 +252,8 @@ const (
 	ManageEtcHostsTrue      ManageEtcHostsMode = "true"
 	ManageEtcHostsFalse     ManageEtcHostsMode = "false"
 	ManageEtcHostsLocalhost ManageEtcHostsMode = "localhost"
-	ManageEtcHostsTemplate  ManageEtcHostsMode = "template"
+	// ManageEtcHostsTemplate is deprecated by cloud-init in favor of ManageEtcHostsTrue.
+	ManageEtcHostsTemplate ManageEtcHostsMode = "template"
 )
 
 // ManageEtcHostsValue wraps the manage_etc_hosts setting.
@@ -299,7 +301,8 @@ func Locale(name string) *LocaleValue {
 	return &LocaleValue{Name: name}
 }
 
-// LocaleEnabled constructs a LocaleValue from a boolean.
+// LocaleEnabled constructs a LocaleValue from a boolean. Only false is valid: it
+// disables locale handling. cloud-init would take true as the name of a locale.
 func LocaleEnabled(enabled bool) *LocaleValue {
 	return &LocaleValue{Enabled: &enabled}
 }

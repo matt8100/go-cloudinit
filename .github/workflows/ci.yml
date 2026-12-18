@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: gofmt
+        run: test -z "$(gofmt -d . | tee /dev/stderr)"
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16
+
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.24.x", stable]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+      # The integration tests skip without these, so fail here if they are missing.
+      - name: Install cloud-init and PyYAML
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cloud-init python3-yaml
+          cloud-init --version
+          python3 -c 'import yaml'
+      - run: go test -race -cover ./...
+
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ["1.24.x", stable]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go }}
+      - run: go mod tidy -diff
+      - run: go build ./...

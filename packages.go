@@ -28,22 +28,19 @@ func (p PackageSpec) MarshalYAML() (any, error) {
 	return []string{p.Name, p.Version}, nil
 }
 
-// ManagedPackageGroup groups packages under a specific manager key.
+// ManagedPackageGroup groups packages under their manager's key.
 type ManagedPackageGroup struct {
-	APT  []PackageSpec
-	Snap []PackageSpec
+	APT  []PackageSpec `yaml:"apt,omitempty"`
+	Snap []PackageSpec `yaml:"snap,omitempty"`
 }
 
 // MarshalYAML implements yaml.Marshaler.
 func (g ManagedPackageGroup) MarshalYAML() (any, error) {
-	switch {
-	case len(g.APT) > 0 && len(g.Snap) == 0:
-		return map[string]any{"apt": g.APT}, nil
-	case len(g.Snap) > 0 && len(g.APT) == 0:
-		return map[string]any{"snap": g.Snap}, nil
-	default:
-		return nil, fmt.Errorf("managed package group must define exactly one manager")
+	if len(g.APT) == 0 && len(g.Snap) == 0 {
+		return nil, fmt.Errorf("managed package group must define at least one package")
 	}
+	type alias ManagedPackageGroup
+	return alias(g), nil
 }
 
 // PackageEntry represents one item in the packages list.
@@ -99,7 +96,8 @@ type APTSource struct {
 
 // APTConfig configures the apt module.
 type APTConfig struct {
-	PreserveSourcesList *bool                `yaml:"preserve_sources_list,omitempty"`
+	PreserveSourcesList *bool `yaml:"preserve_sources_list,omitempty"`
+	// Deprecated: cloud-init has no generate_mirrorlists key. Validation rejects it.
 	GenerateMirrorLists *bool                `yaml:"generate_mirrorlists,omitempty"`
 	DisableSuites       []string             `yaml:"disable_suites,omitempty"`
 	Primary             []APTMirrorConfig    `yaml:"primary,omitempty"`
@@ -123,7 +121,8 @@ type AlpineRepo struct {
 	Version          string `yaml:"version,omitempty"`
 }
 
-// APKReposConfig configures the apk_repos module.
+// APKReposConfig configures the apk_repos module. cloud-init ignores LocalRepoBaseURL
+// without AlpineRepo.
 type APKReposConfig struct {
 	PreserveRepositories *bool       `yaml:"preserve_repositories,omitempty"`
 	AlpineRepo           *AlpineRepo `yaml:"alpine_repo,omitempty"`
@@ -156,7 +155,8 @@ type ZypperRepo struct {
 	Options map[string]any `yaml:",inline,omitempty"`
 }
 
-// ZypperConfig configures zypper repos and global settings.
+// ZypperConfig configures zypper repos and global settings. cloud-init ignores Config
+// when Repos is empty.
 type ZypperConfig struct {
 	Repos  []ZypperRepo   `yaml:"repos,omitempty"`
 	Config map[string]any `yaml:"config,omitempty"`

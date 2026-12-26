@@ -7,6 +7,7 @@ type PhoneHomeField string
 
 // PhoneHomeField values supported by cloud-init.
 const (
+	// PhoneHomeAll is not valid inside PhoneHomePost.Fields; use PhoneHomeAllFields.
 	PhoneHomeAll           PhoneHomeField = "all"
 	PhoneHomePubKeyRSA     PhoneHomeField = "pub_key_rsa"
 	PhoneHomePubKeyECDSA   PhoneHomeField = "pub_key_ecdsa"
@@ -103,17 +104,7 @@ func ConditionString(command string) *ConditionValue { return &ConditionValue{St
 
 // MarshalYAML implements yaml.Marshaler.
 func (c ConditionValue) MarshalYAML() (any, error) {
-	count := 0
-	if c.Bool != nil {
-		count++
-	}
-	if c.Command != nil {
-		count++
-	}
-	if c.String != "" {
-		count++
-	}
-	if count > 1 {
+	if countTrue(c.Bool != nil, c.Command != nil, c.String != "") > 1 {
 		return nil, fmt.Errorf("must define exactly one of Bool, Command, or String")
 	}
 	switch {

@@ -61,9 +61,8 @@ var SupportedModules = []string{
 	"rsyslog",
 	"runcmd",
 	"salt_minion",
-	"swap",
-	"spacewalk",
 	"snap",
+	"spacewalk",
 	"ssh",
 	"ssh_authorized_keys",
 	"ssh_deletekeys",
@@ -75,6 +74,7 @@ var SupportedModules = []string{
 	"ssh_publish_hostkeys",
 	"ssh_pwauth",
 	"ssh_quiet_keygen",
+	"swap",
 	"timezone",
 	"ubuntu_pro",
 	"updates",
@@ -116,11 +116,16 @@ type Config struct {
 
 	WriteFiles []WriteFile `yaml:"write_files,omitempty"`
 
-	Groups   []GroupEntry `yaml:"groups,omitempty"`
-	User     *UserEntry   `yaml:"user,omitempty"`
-	Users    []UserEntry  `yaml:"users,omitempty"`
-	Password string       `yaml:"password,omitempty"`
-	ChPasswd *ChPasswd    `yaml:"chpasswd,omitempty"`
+	Groups []GroupEntry `yaml:"groups,omitempty"`
+	User   *UserEntry   `yaml:"user,omitempty"`
+	Users  []UserEntry  `yaml:"users,omitempty"`
+	// NoUsers renders an empty users list, so that cloud-init creates no users
+	// at all, not even the image's default user. An empty Users is omitted
+	// instead, which keeps the default user. NoUsers cannot be combined with
+	// User or Users.
+	NoUsers  bool      `yaml:"-"`
+	Password string    `yaml:"password,omitempty"`
+	ChPasswd *ChPasswd `yaml:"chpasswd,omitempty"`
 
 	SSHPWAuth              *BoolOrStringValue  `yaml:"ssh_pwauth,omitempty"`
 	SSHAuthorizedKeys      []string            `yaml:"ssh_authorized_keys,omitempty"`
@@ -180,6 +185,7 @@ type Config struct {
 	WireGuard      *WireGuardConfig      `yaml:"wireguard,omitempty"`
 
 	// Extra holds vendor-specific top-level cloud-config keys. Keys must not
-	// duplicate modules supported directly by Config.
+	// duplicate modules supported directly by Config. Values must not contain
+	// themselves: encoding a cyclic value overflows the stack.
 	Extra RawObject `yaml:",inline,omitempty"`
 }

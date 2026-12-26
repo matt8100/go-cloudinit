@@ -3,10 +3,8 @@ package cloudinit
 import (
 	"fmt"
 	"net/url"
-	"slices"
+	"regexp"
 	"strings"
-
-	"go.yaml.in/yaml/v3"
 )
 
 // Bool returns a pointer to v.
@@ -30,9 +28,25 @@ func SupportedModuleSet() map[string]struct{} {
 	return modules
 }
 
+// uriPattern is the RFC 3986 syntax, which url.Parse does not check in full.
+var uriPattern = regexp.MustCompile(strings.ReplaceAll(`^[A-Za-z][A-Za-z0-9+.-]*:`+
+	`(?://(?:(?:CHAR|:)*@)?(?:\[[0-9A-Fa-f:.]+\]|CHAR*)(?::[0-9]*)?(?:/(?:CHAR|[:@/])*)?`+
+	`|/?(?:(?:CHAR|[:@])(?:CHAR|[:@/])*)?)`+
+	`(?:\?(?:CHAR|[:@/?])*)?(?:#(?:CHAR|[:@/?])*)?$`,
+	"CHAR", `(?:[A-Za-z0-9._~!$&'()*+,;=-]|%[0-9A-Fa-f]{2})`))
+
+// hasTemplate reports whether v contains Jinja, which cloud-init expands in user data
+// that starts with "## template: jinja". The format of such a value is not known yet.
+func hasTemplate(v string) bool {
+	return strings.Contains(v, "{{") || strings.Contains(v, "{%") || strings.Contains(v, "{#")
+}
+
 func validateURI(v string) bool {
+	if hasTemplate(v) {
+		return true
+	}
 	parsed, err := url.Parse(v)
-	if err != nil || parsed.Scheme == "" {
+	if err != nil || !uriPattern.MatchString(v) {
 		return false
 	}
 	if parsed.Scheme == "file" {
@@ -45,15 +59,8 @@ func valueTrue(v *bool) bool {
 	return v != nil && *v
 }
 
-func marshalNode(value any) (*yaml.Node, error) {
-	var node yaml.Node
-	if err := node.Encode(value); err != nil {
-		return nil, err
-	}
-	return &node, nil
-}
-
 // BoolOrStringValue represents a YAML value that may be either a bool or string.
+// cloud-init deprecates the string form of ssh_pwauth.
 type BoolOrStringValue struct {
 	Bool   *bool
 	String string
@@ -107,17 +114,7 @@ func IntStringValue(v string) *IntBoolStringValue {
 
 // MarshalYAML implements yaml.Marshaler.
 func (v IntBoolStringValue) MarshalYAML() (any, error) {
-	count := 0
-	if v.Int != nil {
-		count++
-	}
-	if v.Bool != nil {
-		count++
-	}
-	if v.String != "" {
-		count++
-	}
-	if count > 1 {
+	if countTrue(v.Int != nil, v.Bool != nil, v.String != "") > 1 {
 		return nil, fmt.Errorf("must define exactly one of Int, Bool, or String")
 	}
 	switch {
@@ -145,8 +142,6 @@ func (v StringOrStringSlice) MarshalYAML() (any, error) {
 		return v.String, nil
 	case v.String == "" && len(v.List) > 0:
 		return v.List, nil
-	case v.String == "" && len(v.List) == 0:
-		return nil, fmt.Errorf("must define either String or List")
 	default:
 		return nil, fmt.Errorf("must define either String or List")
 	}
@@ -165,8 +160,6 @@ func (v StringOrInt) MarshalYAML() (any, error) {
 		return v.String, nil
 	case v.String == "" && v.Int != nil:
 		return *v.Int, nil
-	case v.String == "" && v.Int == nil:
-		return nil, fmt.Errorf("must define either String or Int")
 	default:
 		return nil, fmt.Errorf("must define either String or Int")
 	}
@@ -191,12 +184,10 @@ func NullSetting() *NullableString {
 // MarshalYAML implements yaml.Marshaler.
 func (v NullableString) MarshalYAML() (any, error) {
 	switch {
-	case v.String != nil && !v.Null:
+	case v.String == nil:
+		return nil, nil
+	case !v.Null:
 		return *v.String, nil
-	case v.String == nil && v.Null:
-		return nil, nil
-	case v.String == nil && !v.Null:
-		return nil, nil
 	default:
 		return nil, fmt.Errorf("must define either String or Null")
 	}
@@ -205,25 +196,8 @@ func (v NullableString) MarshalYAML() (any, error) {
 // RawObject represents an untyped YAML object subtree.
 type RawObject map[string]any
 
-func mapHasKeys(m map[string]any, keys ...string) bool {
-	for _, key := range keys {
-		if _, ok := m[key]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func nestedMap(m map[string]any, key string) map[string]any {
-	value, ok := m[key]
-	if !ok {
-		return nil
-	}
-	child, _ := value.(map[string]any)
-	return child
-}
-
-// CommandMap maps names to command definitions.
+// CommandMap maps names to command definitions. cloud-init runs them in the string order
+// of their names, so "10" runs before "9"; use names of equal length such as "01".
 type CommandMap map[string]Command
 
 // CommandCollection represents either a list or map of commands.
@@ -274,7 +248,8 @@ const (
 	ManageEtcHostsTrue      ManageEtcHostsMode = "true"
 	ManageEtcHostsFalse     ManageEtcHostsMode = "false"
 	ManageEtcHostsLocalhost ManageEtcHostsMode = "localhost"
-	ManageEtcHostsTemplate  ManageEtcHostsMode = "template"
+	// ManageEtcHostsTemplate is deprecated by cloud-init in favor of ManageEtcHostsTrue.
+	ManageEtcHostsTemplate ManageEtcHostsMode = "template"
 )
 
 // ManageEtcHostsValue wraps the manage_etc_hosts setting.
@@ -322,7 +297,8 @@ func Locale(name string) *LocaleValue {
 	return &LocaleValue{Name: name}
 }
 
-// LocaleEnabled constructs a LocaleValue from a boolean.
+// LocaleEnabled constructs a LocaleValue from a boolean. Only false is valid: it
+// disables locale handling. cloud-init would take true as the name of a locale.
 func LocaleEnabled(enabled bool) *LocaleValue {
 	return &LocaleValue{Enabled: &enabled}
 }
@@ -386,7 +362,3 @@ const (
 	SSHKeyED25519 SSHKeyType = "ed25519"
 	SSHKeyRSA     SSHKeyType = "rsa"
 )
-
-func validSSHKeyType(t SSHKeyType) bool {
-	return slices.Contains([]SSHKeyType{SSHKeyECDSA, SSHKeyED25519, SSHKeyRSA}, t)
-}

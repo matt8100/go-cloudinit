@@ -92,6 +92,9 @@ type AnsiblePull struct {
 	Tags              string `yaml:"tags,omitempty"`
 	SkipTags          string `yaml:"skip_tags,omitempty"`
 	PlaybookName      string `yaml:"playbook_name,omitempty"`
+	// PlaybookNames runs several playbooks. It is mutually exclusive with
+	// PlaybookName and requires cloud-init 25.2 or newer.
+	PlaybookNames []string `yaml:"playbook_names,omitempty"`
 }
 
 // ChefInstallType identifies how Chef should be installed.
@@ -206,6 +209,10 @@ type LXDInit struct {
 }
 
 // LXDBridge configures lxd.bridge.
+//
+// cloud-init 25.1.4 compares the NAT settings with the string "true", so on images
+// without debconf-based LXD an explicit true is ignored. Leave IPv4NAT nil to enable
+// IPv4 NAT, which is the default.
 type LXDBridge struct {
 	Mode           LXDBridgeMode `yaml:"mode,omitempty"`
 	Name           string        `yaml:"name,omitempty"`
@@ -290,6 +297,9 @@ type RHSubscriptionConfig struct {
 	DisableRepo    []string `yaml:"disable-repo,omitempty"`
 	RHSMBaseURL    string   `yaml:"rhsm-baseurl,omitempty"`
 	ServerHostname string   `yaml:"server-hostname,omitempty"`
+	// ReleaseVersion pins the RHEL minor release. cloud-init versions that
+	// predate the key ignore it.
+	ReleaseVersion string `yaml:"release_version,omitempty"`
 }
 
 // RsyslogConfig configures the rsyslog module.

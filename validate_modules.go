@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 )
 
 func formatIndex(path string, index int) string {
@@ -22,7 +23,7 @@ func mapKeyPath(path, key string) string {
 
 var rsyslogRemotePattern = regexp.MustCompile(`^(@{0,2})(?:\[([^\]]*)\]|([^:]*))(?::([0-9]+))?$`)
 var landscapeTagsPattern = regexp.MustCompile(`^[-_0-9a-zA-Z]+(,[-_0-9a-zA-Z]+)*$`)
-var yumRepoIDPattern = regexp.MustCompile(`^[0-9a-zA-Z _-]+$`)
+var yumRepoIDPattern = regexp.MustCompile(`^[0-9a-zA-Z .:_-]+$`)
 var yumOptionNamePattern = regexp.MustCompile(`^[0-9a-zA-Z_]+$`)
 var validNTPClients = map[string]struct{}{
 	"":                  {},
@@ -126,7 +127,8 @@ func validateScalarMapValues(errs *ValidationErrors, path string, value any) {
 		errs.add(path, "must be an object")
 		return
 	}
-	for key, item := range m {
+	for _, key := range sortedKeys(m) {
+		item := m[key]
 		if key == "" {
 			errs.add(path, "property names must be non-empty")
 			continue
@@ -174,8 +176,8 @@ func validateCommandCollection(errs *ValidationErrors, path string, value *Comma
 		validateCommands(errs, path, value.List, false)
 		return true
 	case len(value.Map) > 0 && len(value.List) == 0:
-		for name, command := range value.Map {
-			validateCommands(errs, path+"."+name, []Command{command}, false)
+		for _, name := range sortedKeys(value.Map) {
+			validateCommands(errs, path+"."+name, []Command{value.Map[name]}, false)
 		}
 		return true
 	case len(value.List) == 0 && len(value.Map) == 0:
@@ -317,6 +319,9 @@ func validateAPT(errs *ValidationErrors, config *APTConfig) {
 	if config == nil {
 		return
 	}
+	if config.GenerateMirrorLists != nil {
+		errs.add("apt.generate_mirrorlists", "not supported by cloud-init")
+	}
 	if config.PreserveSourcesList == nil &&
 		config.GenerateMirrorLists == nil &&
 		len(config.DisableSuites) == 0 &&
@@ -342,14 +347,15 @@ func validateAPT(errs *ValidationErrors, config *APTConfig) {
 	if config.DebconfSelections != nil && len(config.DebconfSelections) == 0 {
 		errs.add("apt.debconf_selections", "must define at least one entry")
 	}
-	for name := range config.DebconfSelections {
+	for _, name := range sortedKeys(config.DebconfSelections) {
 		if name == "" {
 			errs.add("apt.debconf_selections", "keys must be non-empty")
 		}
 	}
 	validateAPTMirrors(errs, "apt.primary", config.Primary)
 	validateAPTMirrors(errs, "apt.security", config.Security)
-	for name, source := range config.Sources {
+	for _, name := range sortedKeys(config.Sources) {
+		source := config.Sources[name]
 		if name == "" {
 			errs.add("apt.sources", "keys must be non-empty")
 		}
@@ -362,7 +368,8 @@ func validateAPT(errs *ValidationErrors, config *APTConfig) {
 func validateAPTMirrors(errs *ValidationErrors, path string, mirrors []APTMirrorConfig) {
 	for i, mirror := range mirrors {
 		itemPath := formatIndex(path, i)
-		for key, value := range mirror {
+		for _, key := range sortedKeys(mirror) {
+			value := mirror[key]
 			switch key {
 			case "arches":
 				validateStringListValue(errs, itemPath+".arches", value, 1)
@@ -449,14 +456,15 @@ func validateYumRepos(errs *ValidationErrors, repoDir string, repos YumRepos) {
 	if repoDir != "" && len(repos) == 0 {
 		errs.add("yum_repo_dir", "yum_repo_dir requires yum_repos")
 	}
-	for name, repo := range repos {
+	for _, name := range sortedKeys(repos) {
+		repo := repos[name]
 		path := mapKeyPath("yum_repos", name)
 		if name == "" || !yumRepoIDPattern.MatchString(name) {
-			errs.add(path, "repo id must match ^[0-9a-zA-Z _-]+$")
+			errs.add(path, "repo id must match ^[0-9a-zA-Z .:_-]+$")
 		}
 		validateInlineMapKeys(errs, path, repo.Options, "baseurl", "metalink", "mirrorlist", "name", "enabled")
 		validateScalarMapValues(errs, path, repo.Options)
-		for optionName := range repo.Options {
+		for _, optionName := range sortedKeys(repo.Options) {
 			if optionName == "" || !yumOptionNamePattern.MatchString(optionName) {
 				errs.add(mapKeyPath(path, optionName), "option name must match ^[0-9a-zA-Z_]+$")
 			}
@@ -511,10 +519,9 @@ func validateCommands(errs *ValidationErrors, path string, commands []Command, a
 			}
 		case cmd.String != "" && len(cmd.Args) == 0:
 		case cmd.String == "" && len(cmd.Args) > 0:
-			for j, arg := range cmd.Args {
-				if arg == "" {
-					errs.add(formatIndex(itemPath, j), "command arguments must be non-empty")
-				}
+			// Only the executable must be non-empty: "" is a valid argument.
+			if cmd.Args[0] == "" {
+				errs.add(formatIndex(itemPath, 0), "executable must be non-empty")
 			}
 		default:
 			errs.add(itemPath, "must define exactly one of String, Args, or Null")
@@ -572,6 +579,11 @@ func validateUserEntry(errs *ValidationErrors, path string, entry *UserEntry) {
 	}
 	if entry.Name != "" && entry.SnapUser != "" {
 		errs.add(path, "name and snapuser are mutually exclusive")
+	}
+	if entry.ExpireDate != "" {
+		if _, err := time.Parse(time.DateOnly, entry.ExpireDate); err != nil {
+			errs.add(path+".expiredate", "must be a date in YYYY-MM-DD format")
+		}
 	}
 	if valueTrue(entry.SSHRedirectUser) {
 		if len(entry.SSHAuthorizedKeys) > 0 {
@@ -711,6 +723,21 @@ func validateMounts(errs *ValidationErrors, mounts []MountEntry, defaults *Mount
 		if mount.Spec == "" {
 			errs.add(path, "spec is required")
 		}
+		// cloud-init writes an empty column to fstab as is, which shifts every
+		// later column. Only trailing columns fall back to the defaults.
+		columns := []struct{ name, value string }{
+			{"file", mount.File}, {"vfstype", mount.VFSType}, {"options", mount.Options},
+			{"freq", mount.Freq}, {"passno", mount.PassNo},
+		}
+		last := len(columns) - 1
+		for last >= 0 && columns[last].value == "" {
+			last--
+		}
+		for j := 0; j < last; j++ {
+			if columns[j].value == "" {
+				errs.add(path+"."+columns[j].name, fmt.Sprintf("is required when %s is set", columns[last].name))
+			}
+		}
 	}
 	if defaults != nil {
 		for i, value := range defaults {
@@ -727,7 +754,8 @@ func validateMounts(errs *ValidationErrors, mounts []MountEntry, defaults *Mount
 }
 
 func validateDiskSetup(errs *ValidationErrors, aliases map[string]string, setups DiskSetupMap, filesystems []FilesystemSetup) {
-	for name, path := range aliases {
+	for _, name := range sortedKeys(aliases) {
+		path := aliases[name]
 		if name == "" {
 			errs.add("device_aliases", "keys must be non-empty")
 		}
@@ -735,17 +763,18 @@ func validateDiskSetup(errs *ValidationErrors, aliases map[string]string, setups
 			errs.add(mapKeyPath("device_aliases", name), "alias path must be non-empty")
 		}
 	}
-	for name, setup := range setups {
+	for _, name := range sortedKeys(setups) {
+		setup := setups[name]
 		path := mapKeyPath("disk_setup", name)
 		if name == "" {
 			errs.add("disk_setup", "keys must be non-empty")
 		}
+		if setup.TableType != "" && setup.TableType != "mbr" && setup.TableType != "gpt" {
+			errs.add(path+".table_type", "must be mbr or gpt")
+		}
 		if setup.Layout == nil {
 			errs.add(path+".layout", "layout is required")
 			continue
-		}
-		if setup.TableType != "" && setup.TableType != "mbr" && setup.TableType != "gpt" {
-			errs.add(path+".table_type", "must be mbr or gpt")
 		}
 		modeCount := 0
 		if setup.Layout.Remove {
@@ -960,10 +989,8 @@ func validateSystemModules(errs *ValidationErrors, cfg Config) {
 		if valueTrue(cfg.RandomSeed.CommandRequired) && len(cfg.RandomSeed.Command) == 0 {
 			errs.add("random_seed.command", "command is required when command_required is true")
 		}
-		for i, arg := range cfg.RandomSeed.Command {
-			if arg == "" {
-				errs.add(formatIndex("random_seed.command", i), "command entries must be non-empty")
-			}
+		if len(cfg.RandomSeed.Command) > 0 && cfg.RandomSeed.Command[0] == "" {
+			errs.add(formatIndex("random_seed.command", 0), "executable must be non-empty")
 		}
 	}
 	if cfg.Drivers != nil && cfg.Drivers.Nvidia != nil && cfg.Drivers.Nvidia.LicenseAccepted == nil {
@@ -1012,8 +1039,16 @@ func validateIntegrationModules(errs *ValidationErrors, cfg Config) {
 			if cfg.Ansible.Pull.URL == "" {
 				errs.add("ansible.pull.url", "url is required")
 			}
-			if cfg.Ansible.Pull.PlaybookName == "" {
-				errs.add("ansible.pull.playbook_name", "playbook_name is required")
+			if cfg.Ansible.Pull.PlaybookName == "" && len(cfg.Ansible.Pull.PlaybookNames) == 0 {
+				errs.add("ansible.pull.playbook_name", "playbook_name or playbook_names is required")
+			}
+			if cfg.Ansible.Pull.PlaybookName != "" && len(cfg.Ansible.Pull.PlaybookNames) > 0 {
+				errs.add("ansible.pull.playbook_names", "cannot be combined with playbook_name")
+			}
+			for i, name := range cfg.Ansible.Pull.PlaybookNames {
+				if name == "" {
+					errs.add(formatIndex("ansible.pull.playbook_names", i), "playbook names must be non-empty")
+				}
 			}
 		}
 		if cfg.Ansible.Galaxy != nil && len(cfg.Ansible.Galaxy.Actions) == 0 {
@@ -1178,8 +1213,8 @@ func validateIntegrationModules(errs *ValidationErrors, cfg Config) {
 				errs.add(formatIndex("rsyslog.configs", i)+".content", "content is required")
 			}
 		}
-		for name, remote := range cfg.Rsyslog.Remotes {
-			if err := validateRsyslogRemote(remote); err != nil {
+		for _, name := range sortedKeys(cfg.Rsyslog.Remotes) {
+			if err := validateRsyslogRemote(cfg.Rsyslog.Remotes[name]); err != nil {
 				errs.add("rsyslog.remotes."+name, err.Error())
 			}
 		}
@@ -1239,7 +1274,8 @@ func validateNTP(errs *ValidationErrors, cfg *NTPConfig) {
 	if cfg == nil {
 		return
 	}
-	for key, value := range *cfg {
+	for _, key := range sortedKeys(*cfg) {
+		value := (*cfg)[key]
 		switch key {
 		case "pools", "servers", "peers":
 			items := validateStringListValue(errs, "ntp."+key, value, 0)
@@ -1256,7 +1292,7 @@ func validateNTP(errs *ValidationErrors, cfg *NTPConfig) {
 			client, ok := value.(string)
 			if !ok {
 				errs.add("ntp.ntp_client", "must be a string")
-			} else if _, ok := validNTPClients[client]; !ok {
+			} else if _, ok := validNTPClients[client]; !ok && !definesNTPClient((*cfg)["config"]) {
 				errs.add("ntp.ntp_client", fmt.Sprintf("unsupported ntp client %q", client))
 			}
 		case "enabled":
@@ -1271,6 +1307,21 @@ func validateNTP(errs *ValidationErrors, cfg *NTPConfig) {
 	}
 }
 
+// definesNTPClient reports whether config has every key cloud-init needs to use
+// an NTP client that it has no built-in definition for.
+func definesNTPClient(config any) bool {
+	m, ok := asStringKeyMap(config)
+	if !ok {
+		return false
+	}
+	for _, key := range []string{"check_exe", "confpath", "packages", "service_name", "template"} {
+		if value, ok := m[key]; !ok || value == "" {
+			return false
+		}
+	}
+	return true
+}
+
 func validateNTPClientConfig(errs *ValidationErrors, path string, value any) {
 	config, ok := asStringKeyMap(value)
 	if !ok {
@@ -1281,7 +1332,8 @@ func validateNTPClientConfig(errs *ValidationErrors, path string, value any) {
 		errs.add(path, "must define at least one property")
 		return
 	}
-	for key, item := range config {
+	for _, key := range sortedKeys(config) {
+		item := config[key]
 		switch key {
 		case "confpath", "check_exe", "service_name", "template":
 			if _, ok := item.(string); !ok {

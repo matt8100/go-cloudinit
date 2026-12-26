@@ -1,6 +1,9 @@
 package cloudinit
 
 import (
+	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1505,6 +1508,405 @@ func TestAdditionalModuleValidationErrors(t *testing.T) {
 	} {
 		if !strings.Contains(message, needle) {
 			t.Fatalf("expected validation error to mention %q\n%s", needle, message)
+		}
+	}
+}
+
+func TestRenderKeepsStringsPortable(t *testing.T) {
+	// Each value was checked against PyYAML, cloud-init's parser.
+	tests := []struct {
+		content string
+		want    string
+	}{
+		{"plain", `plain`},
+		{"a, b", `a, b`},
+		{"a: b", `'a: b'`},
+		{"line\nnext\n", "|\n        line\n        next"},
+		{"\nmanaged\n", `"\nmanaged\n"`},
+		{"  indented\nnext\n", `"  indented\nnext\n"`},
+		{"\u2028a\nb", `"\La\nb"`},
+		{"\ttab\n", "|\n        \ttab"},
+		{"=", `"="`},
+		{"<<", `"<<"`},
+		{".5_", `".5_"`},
+		{"0x_", `"0x_"`},
+		{"0644", `"0644"`},
+		{"yes", `"yes"`},
+		{"12:30", `"12:30"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.content, func(t *testing.T) {
+			out, err := Config{WriteFiles: []WriteFile{{Path: "/f", Content: tt.content}}}.String()
+			if err != nil {
+				t.Fatalf("String() error = %v", err)
+			}
+			want := "#cloud-config\nwrite_files:\n    - path: /f\n      content: " + tt.want + "\n"
+			if out != want {
+				t.Fatalf("String() =\n%s\nwant\n%s", out, want)
+			}
+
+			// The same must hold when a Config is embedded in another document.
+			embedded, err := yaml.Marshal(map[string]any{"outer": []any{Config{
+				WriteFiles: []WriteFile{{Path: "/f", Content: tt.content}},
+			}}})
+			if err != nil {
+				t.Fatalf("yaml.Marshal() error = %v", err)
+			}
+			var decoded struct {
+				Outer []struct {
+					WriteFiles []struct{ Content string } `yaml:"write_files"`
+				}
+			}
+			// yaml.v3 cannot read a block scalar that starts with a tab.
+			if strings.HasPrefix(tt.content, "\t") {
+				return
+			}
+			if err := yaml.Unmarshal(embedded, &decoded); err != nil {
+				t.Fatalf("yaml.Unmarshal() error = %v\n%s", err, embedded)
+			}
+			if got := decoded.Outer[0].WriteFiles[0].Content; got != tt.content {
+				t.Fatalf("embedded content = %q, want %q", got, tt.content)
+			}
+		})
+	}
+}
+
+func TestRenderKeepsLargeFloatsNumeric(t *testing.T) {
+	out, err := Config{Extra: RawObject{"vendor": map[string]any{"big": 1e6, "small": 1.5e-7, "ratio": 0.5}}}.String()
+	if err != nil {
+		t.Fatalf("String() error = %v", err)
+	}
+	for _, want := range []string{"big: 1.0e+06\n", "small: 1.5e-07\n", "ratio: 0.5\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("rendered output is missing %q\n%s", want, out)
+		}
+	}
+}
+
+func TestConfigMarshalYAMLReportsErrors(t *testing.T) {
+	if _, err := yaml.Marshal(Config{Packages: []PackageEntry{Package("")}}); err == nil {
+		t.Error("yaml.Marshal() accepted an invalid config")
+	}
+	unsupported := Config{Extra: RawObject{"vendor": make(chan int)}}
+	if _, err := yaml.Marshal(unsupported); err == nil {
+		t.Error("yaml.Marshal() accepted a value YAML cannot represent")
+	}
+	if _, err := unsupported.String(); err == nil {
+		t.Error("String() accepted a value YAML cannot represent")
+	}
+}
+
+func TestEmptyConfigRenders(t *testing.T) {
+	out, err := Config{}.Render()
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	if got := TrimmedYAML(out); got != "#cloud-config\n{}" {
+		t.Fatalf("TrimmedYAML(Render()) = %q", got)
+	}
+}
+
+func TestSupportedModulesMatchConfigFields(t *testing.T) {
+	fields := map[string]struct{}{}
+	typ := reflect.TypeFor[Config]()
+	for i := range typ.NumField() {
+		if name, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ","); name != "" {
+			fields[name] = struct{}{}
+		}
+	}
+	if modules := SupportedModuleSet(); !reflect.DeepEqual(modules, fields) {
+		t.Fatalf("SupportedModules = %v\nConfig fields = %v", modules, fields)
+	}
+	if len(SupportedModules) != len(fields) {
+		t.Fatal("SupportedModules contains duplicates")
+	}
+}
+
+func TestUnionMarshalYAML(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+		want  string // empty when marshaling must fail
+	}{
+		{"exec command", ExecCommand("echo", ""), `[echo, ""]`},
+		{"null command", NullCommand(), "null"},
+		{"empty command", Command{}, ""},
+		{"bool value", BoolValue(false), "false"},
+		{"string value", StringValue("unchanged"), "unchanged"},
+		{"bool and string value", BoolOrStringValue{Bool: Bool(true), String: "x"}, ""},
+		{"int value", IntValue(3), "3"},
+		{"int bool value", IntBoolValue(false), "false"},
+		{"int string value", IntStringValue("os"), "os"},
+		{"int and bool value", IntBoolStringValue{Int: Int(1), Bool: Bool(true)}, ""},
+		{"string or slice string", StringOrStringSlice{String: "a"}, "a"},
+		{"string or slice list", StringOrStringSlice{List: []string{"a"}}, "[a]"},
+		{"string or slice both", StringOrStringSlice{String: "a", List: []string{"b"}}, ""},
+		{"string or int string", StringOrInt{String: "auto"}, "auto"},
+		{"string or int int", StringOrInt{Int: Int(0)}, "0"},
+		{"string or int both", StringOrInt{String: "a", Int: Int(1)}, ""},
+		{"string setting", StringSetting("a"), "a"},
+		{"null setting", NullSetting(), "null"},
+		{"string and null setting", NullableString{String: StringPtr("a"), Null: true}, ""},
+		{"command list", CommandCollection{List: []Command{ShellCommand("a")}}, "[a]"},
+		{"command map", CommandCollection{Map: CommandMap{"01": ExecCommand("a", "b")}}, `{"01": [a, b]}`},
+		{"command list and map", CommandCollection{List: []Command{ShellCommand("a")}, Map: CommandMap{"b": ShellCommand("b")}}, ""},
+		{"string list", StringCollection{List: []string{"a"}}, "[a]"},
+		{"string map", StringCollection{Map: map[string]string{"a": "b"}}, "{a: b}"},
+		{"string list and map", StringCollection{List: []string{"a"}, Map: map[string]string{"a": "b"}}, ""},
+		{"hosts enabled", ManageEtcHostsEnabled(), "true"},
+		{"hosts disabled", ManageEtcHostsDisabled(), "false"},
+		{"hosts localhost", ManageEtcHostsLocalhostValue(), "localhost"},
+		{"hosts invalid", ManageEtcHostsValue{Mode: "x"}, ""},
+		{"locale name", Locale("en_US.UTF-8"), "en_US.UTF-8"},
+		{"locale disabled", LocaleEnabled(false), "false"},
+		{"locale both", LocaleValue{Name: "a", Enabled: Bool(true)}, ""},
+		{"resize enabled", ResizeRootFSEnabled(false), "false"},
+		{"resize background", ResizeRootFSBackground(), "noblock"},
+		{"resize both", ResizeRootFSValue{Enabled: Bool(true), Mode: ResizeRootFSNoBlock}, ""},
+		{"rsyslog content", RsyslogContent("a"), "a"},
+		{"rsyslog file", RsyslogFile("f", "a"), "{content: a, filename: f}"},
+		{"apt packages", APTPackages(PackageSpec{Name: "a", Version: "1.0"}), `{apt: [[a, "1.0"]]}`},
+		{"snap packages", SnapPackages(PackageSpec{Name: "a"}), "{snap: [a]}"},
+		{"empty package group", ManagedPackageGroup{}, ""},
+		{"empty package", PackageEntry{}, ""},
+		{"group", Group("g"), "g"},
+		{"group members", Group("g", "a"), "{g: [a]}"},
+		{"unnamed group", GroupEntry{}, ""},
+		{"mount", MountEntry{Spec: "sdb", File: "/mnt"}, "[sdb, /mnt]"},
+		{"mount without spec", MountEntry{File: "/mnt"}, ""},
+		{"mount defaults", MountDefaults{2: StringPtr("auto")}, "[null, null, auto, null, null, null]"},
+		{"auto size", AutoSize(), "auto"},
+		{"byte size", BytesSize(*Int64(1024)), "1024"},
+		{"human size", HumanSize("2G"), "2G"},
+		{"partition size", PartitionLayout{Size: 50}, "50"},
+		{"partition type", PartitionLayout{Size: 50, Type: "82"}, `[50, "82"]`},
+		{"partition without size", PartitionLayout{}, ""},
+		{"layout remove", RemoveLayout(), "remove"},
+		{"layout disabled", SimpleLayout(false), "false"},
+		{"layout parts", DiskLayout{Parts: []PartitionLayout{{Size: 100}}}, "[100]"},
+		{"empty layout", DiskLayout{}, ""},
+		{"phone home all", PhoneHomeAllFields(), "all"},
+		{"phone home fields", PhoneHomePost{Fields: []PhoneHomeField{PhoneHomeFQDN}}, "[fqdn]"},
+		{"phone home both", PhoneHomePost{All: true, Fields: []PhoneHomeField{PhoneHomeFQDN}}, ""},
+		{"delay now", DelayNow(), "now"},
+		{"delay minutes", DelayMinutes(0), "0"},
+		{"delay both", DelayValue{Now: true, Minutes: Int(1)}, ""},
+		{"condition always", ConditionAlways(false), "false"},
+		{"condition command", ConditionCommand(ExecCommand("test", "-f")), "[test, -f]"},
+		{"condition string", ConditionString("test"), "test"},
+		{"condition both", ConditionValue{Bool: Bool(true), String: "a"}, ""},
+		{"deprecated bool", BoolOrStringDeprecated{Bool: Bool(true)}, "true"},
+		{"deprecated string", BoolOrStringDeprecated{String: "a"}, "a"},
+		{"deprecated both", BoolOrStringDeprecated{Bool: Bool(true), String: "a"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := yaml.Marshal(tt.value)
+			if tt.want == "" {
+				if err == nil {
+					t.Fatalf("Marshal() = %s, want an error", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			var got, want any
+			if err := yaml.Unmarshal(out, &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := yaml.Unmarshal([]byte(tt.want), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("Marshal() = %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+func TestValidateAcceptsCloudInitForms(t *testing.T) {
+	tests := map[string]Config{
+		"empty command argument":     {RunCmd: []Command{ExecCommand("echo", "")}, BootCmd: []Command{ExecCommand("echo", "")}},
+		"empty random_seed argument": {RandomSeed: &RandomSeedConfig{Command: []string{"seed", ""}}},
+		"dotted yum repo id":         {YumRepos: YumRepos{"copr:host.example:pkg-7.2": {BaseURL: "https://yum.example.com"}}},
+		"expiredate":                 {Users: []UserEntry{{Name: "a", ExpireDate: "2030-02-28"}}},
+		"trailing mount columns":     {Mounts: []MountEntry{{Spec: "sdb"}, {Spec: "sdc", File: "/mnt", VFSType: "ext4"}}},
+		"ansible playbook_names": {Ansible: &AnsibleConfig{
+			InstallMethod: AnsibleInstallMethodPip, PackageName: "ansible",
+			Pull: &AnsiblePull{URL: "https://git.example.com/a", PlaybookNames: []string{"a.yml", "b.yml"}},
+		}},
+		"custom ntp client": {NTP: &NTPConfig{"ntp_client": "myntp", "config": map[string]any{
+			"check_exe": "myntpd", "confpath": "/etc/myntp.conf", "packages": []string{"myntp"},
+			"service_name": "myntp", "template": "## template:jinja\n",
+		}}},
+	}
+	for name, cfg := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := cfg.Render(); err != nil {
+				t.Fatalf("Render() error = %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateReportsEachRule(t *testing.T) {
+	ansible := func(pull AnsiblePull) Config {
+		return Config{Ansible: &AnsibleConfig{InstallMethod: AnsibleInstallMethodPip, PackageName: "ansible", Pull: &pull}}
+	}
+	mirror := func(key string, value any) Config {
+		return Config{APT: &APTConfig{Primary: []APTMirrorConfig{{"arches": []string{"default"}, key: value}}}}
+	}
+	ntp := func(key string, value any) Config { return Config{NTP: &NTPConfig{key: value}} }
+	tests := []struct {
+		path string // expected ValidationError.Path
+		cfg  Config
+	}{
+		{"mounts[0].vfstype", Config{Mounts: []MountEntry{{Spec: "sdb", File: "/mnt", Options: "noatime"}}}},
+		{"mounts[0].file", Config{Mounts: []MountEntry{{Spec: "sdb", VFSType: "ext4"}}}},
+		{"mounts[0]", Config{Mounts: []MountEntry{{}}}},
+		{"mount_default_fields[1]", Config{MountDefaultFields: &MountDefaults{1: StringPtr("")}}},
+		{"apt.generate_mirrorlists", Config{APT: &APTConfig{GenerateMirrorLists: Bool(true)}}},
+		{"apt.primary[0].uri", mirror("uri", 1)},
+		{"apt.primary[0].uri", mirror("uri", "relative")},
+		{"apt.primary[0].search", mirror("search", "http://a")},
+		{"apt.primary[0].search[0]", mirror("search", []any{1})},
+		{"apt.primary[0].search[0]", mirror("search", []string{""})},
+		{"apt.primary[0].search_dns", mirror("search_dns", "yes")},
+		{"apt.primary[0].key", mirror("key", 1)},
+		{"apt.primary[0].bogus", mirror("bogus", 1)},
+		{"apt_pipelining", Config{APTPipelining: IntStringValue("bogus")}},
+		{"apt_pipelining", Config{APTPipelining: &IntBoolStringValue{Int: Int(1), Bool: Bool(true)}}},
+		{"users[0].expiredate", Config{Users: []UserEntry{{Name: "a", ExpireDate: "2030-02-30"}}}},
+		{"user", Config{User: &UserEntry{}}},
+		{"groups[0]", Config{Groups: []GroupEntry{{}}}},
+		{"groups[0].members[0]", Config{Groups: []GroupEntry{Group("g", "")}}},
+		{"chpasswd.users[0].name", Config{ChPasswd: &ChPasswd{Users: []PasswordUser{{Password: "x"}}}}},
+		{"chpasswd.users[0].password", Config{ChPasswd: &ChPasswd{Users: []PasswordUser{{Name: "a"}}}}},
+		{"chpasswd.users[0].password", Config{ChPasswd: &ChPasswd{Users: []PasswordUser{{Name: "a", Type: PasswordTypeRandom, Password: "x"}}}}},
+		{"chpasswd.users[0].type", Config{ChPasswd: &ChPasswd{Users: []PasswordUser{{Name: "a", Type: "bogus"}}}}},
+		{"ssh_genkeytypes[0]", Config{SSHGenKeyTypes: []SSHKeyType{"dsa"}}},
+		{"ssh_authorized_keys[0]", Config{SSHAuthorizedKeys: []string{""}}},
+		{"ssh_import_id[0]", Config{SSHImportID: []string{""}}},
+		{"ssh_pwauth", Config{SSHPWAuth: &BoolOrStringValue{}}},
+		{"ssh_pwauth", Config{SSHPWAuth: &BoolOrStringValue{Bool: Bool(true), String: "x"}}},
+		{"ssh_keys", Config{SSHKeys: &SSHKeys{}}},
+		{"ssh.emit_keys_to_console", Config{SSHConsole: &SSHConsoleConfig{}}},
+		{"ca_certs", Config{CACerts: &CACertsConfig{}}},
+		{"ca_certs.trusted[0]", Config{CACerts: &CACertsConfig{Trusted: []string{""}}}},
+		{"write_files[0].path", Config{WriteFiles: []WriteFile{{}}}},
+		{"write_files[0].source.uri", Config{WriteFiles: []WriteFile{{Path: "/a", Source: &WriteFileSource{}}}}},
+		{"write_files[0].source.uri", Config{WriteFiles: []WriteFile{{Path: "/a", Source: &WriteFileSource{URI: "x"}}}}},
+		{"packages[0]", Config{Packages: []PackageEntry{{}}}},
+		{"packages[0].apt[0]", Config{Packages: []PackageEntry{APTPackages(PackageSpec{})}}},
+		{"packages[0].snap[0]", Config{Packages: []PackageEntry{SnapPackages(PackageSpec{})}}},
+		{"bootcmd[0]", Config{BootCmd: []Command{NullCommand()}}},
+		{"runcmd[0]", Config{RunCmd: []Command{{}}}},
+		{"runcmd[0][0]", Config{RunCmd: []Command{ExecCommand("", "a")}}},
+		{"snap", Config{Snap: &SnapConfig{}}},
+		{"snap.commands.a[0]", Config{Snap: &SnapConfig{Commands: &CommandCollection{Map: CommandMap{"a": {}}}}}},
+		{"yum_repo_dir", Config{YumRepoDir: "/etc/yum.repos.d"}},
+		{"yum_repos.a/b", Config{YumRepos: YumRepos{"a/b": {BaseURL: "http://a"}}}},
+		{"yum_repos.a", Config{YumRepos: YumRepos{"a": {}}}},
+		{"yum_repos.a.baseurl", Config{YumRepos: YumRepos{"a": {BaseURL: "x"}}}},
+		{"yum_repos.a.metalink", Config{YumRepos: YumRepos{"a": {Metalink: "x"}}}},
+		{"yum_repos.a.mirrorlist", Config{YumRepos: YumRepos{"a": {MirrorList: "x"}}}},
+		{"zypper", Config{Zypper: &ZypperConfig{}}},
+		{"zypper.repos[0].id", Config{Zypper: &ZypperConfig{Repos: []ZypperRepo{{BaseURL: "http://a"}}}}},
+		{"zypper.repos[0].baseurl", Config{Zypper: &ZypperConfig{Repos: []ZypperRepo{{ID: "a", BaseURL: "x"}}}}},
+		{"locale", Config{Locale: &LocaleValue{}}},
+		{"manage_etc_hosts", Config{ManageEtcHosts: &ManageEtcHostsValue{}}},
+		{"swap.size", Config{Swap: &SwapDefinition{Size: HumanSize("1g")}}},
+		{"swap.size", Config{Swap: &SwapDefinition{Size: BytesSize(-1)}}},
+		{"swap.size", Config{Swap: &SwapDefinition{Size: &SizeOrValue{}}}},
+		{"swap.maxsize", Config{Swap: &SwapDefinition{MaxSize: AutoSize()}}},
+		{"device_aliases.a", Config{DeviceAliases: map[string]string{"a": ""}}},
+		{"disk_setup.a.table_type", Config{DiskSetup: DiskSetupMap{"a": {TableType: "bsd"}}}},
+		{"disk_setup.a.layout", Config{DiskSetup: DiskSetupMap{"a": {}}}},
+		{"disk_setup.a.layout.parts[0].size", Config{DiskSetup: DiskSetupMap{"a": {Layout: &DiskLayout{Parts: []PartitionLayout{{}}}}}}},
+		{"fs_setup[0].device", Config{FSSetup: []FilesystemSetup{{Filesystem: "ext4"}}}},
+		{"fs_setup[0].filesystem", Config{FSSetup: []FilesystemSetup{{Device: "a"}}}},
+		{"fs_setup[0].cmd", Config{FSSetup: []FilesystemSetup{{Device: "a", Cmd: &StringOrStringSlice{String: "a", List: []string{"b"}}}}}},
+		{"fs_setup[0].partition", Config{FSSetup: []FilesystemSetup{{Device: "a", Filesystem: "ext4", Partition: &StringOrInt{String: "a", Int: Int(1)}}}}},
+		{"phone_home.url", Config{PhoneHome: &PhoneHomeConfig{}}},
+		{"phone_home.url", Config{PhoneHome: &PhoneHomeConfig{URL: "x"}}},
+		{"phone_home.tries", Config{PhoneHome: &PhoneHomeConfig{URL: "http://a", Tries: Int(-1)}}},
+		{"phone_home.post", Config{PhoneHome: &PhoneHomeConfig{URL: "http://a", Post: &PhoneHomePost{}}}},
+		{"phone_home.post[0]", Config{PhoneHome: &PhoneHomeConfig{URL: "http://a", Post: &PhoneHomePost{Fields: []PhoneHomeField{"x"}}}}},
+		{"power_state.mode", Config{PowerState: &PowerState{}}},
+		{"power_state.mode", Config{PowerState: &PowerState{Mode: "sleep"}}},
+		{"power_state.delay", Config{PowerState: &PowerState{Mode: Halt, Delay: &DelayValue{}}}},
+		{"power_state.delay", Config{PowerState: &PowerState{Mode: Halt, Delay: DelayMinutes(-1)}}},
+		{"power_state.timeout", Config{PowerState: &PowerState{Mode: Halt, Timeout: Int(-1)}}},
+		{"power_state.condition", Config{PowerState: &PowerState{Mode: Halt, Condition: &ConditionValue{}}}},
+		{"growpart.mode", Config{GrowPart: &GrowPartConfig{Mode: "x"}}},
+		{"growpart.devices[0]", Config{GrowPart: &GrowPartConfig{Devices: []string{""}}}},
+		{"resize_rootfs", Config{ResizeRootFS: &ResizeRootFSValue{}}},
+		{"resize_rootfs", Config{ResizeRootFS: &ResizeRootFSValue{Mode: "x"}}},
+		{"byobu_by_default", Config{ByobuByDefault: "x"}},
+		{"fan.config", Config{Fan: &FanConfig{}}},
+		{"grub_dpkg.grub-pc/install_devices_empty", Config{GrubDpkg: &GrubDpkgConfig{GrubPCInstallDevicesEmpty: &BoolOrStringDeprecated{}}}},
+		{"keyboard.layout", Config{Keyboard: &KeyboardConfig{}}},
+		{"updates.network.when", Config{Updates: &HotplugUpdates{Network: &HotplugNetworkConfig{}}}},
+		{"random_seed.encoding", Config{RandomSeed: &RandomSeedConfig{Encoding: "x"}}},
+		{"drivers.nvidia.license-accepted", Config{Drivers: &UbuntuDriversConfig{Nvidia: &NVIDIADrivers{}}}},
+		{"autoinstall.version", Config{Autoinstall: &UbuntuAutoinstallConfig{}}},
+		{"wireguard.interfaces", Config{WireGuard: &WireGuardConfig{}}},
+		{"ntp.enabled", ntp("enabled", "yes")},
+		{"ntp.ntp_client", ntp("ntp_client", 1)},
+		{"ntp.servers", ntp("servers", "a")},
+		{"ntp.config", ntp("config", "a")},
+		{"ntp.config", ntp("config", map[string]any{})},
+		{"ntp.config.confpath", ntp("config", map[string]any{"confpath": 1})},
+		{"ntp.config.bogus", ntp("config", map[string]any{"bogus": 1})},
+		{"ntp.ntp_client", Config{NTP: &NTPConfig{"ntp_client": "myntp", "config": map[string]any{"confpath": "/a"}}}},
+		{"ansible.pull.playbook_name", ansible(AnsiblePull{URL: "u"})},
+		{"ansible.pull.playbook_names", ansible(AnsiblePull{URL: "u", PlaybookName: "a", PlaybookNames: []string{"b"}})},
+		{"ansible.pull.playbook_names[0]", ansible(AnsiblePull{URL: "u", PlaybookNames: []string{""}})},
+		{"ansible.install_method", Config{Ansible: &AnsibleConfig{InstallMethod: "x", PackageName: "a"}}},
+		{"chef.install_type", Config{Chef: &ChefConfig{InstallType: "x"}}},
+		{"chef.chef_license", Config{Chef: &ChefConfig{ChefLicense: "x"}}},
+		{"landscape.client", Config{Landscape: &LandscapeConfig{}}},
+		{"landscape.client.log_level", Config{Landscape: &LandscapeConfig{Client: &LandscapeClient{LogLevel: "x"}}}},
+		{"lxd", Config{LXD: &LXDConfig{}}},
+		{"lxd", Config{LXD: &LXDConfig{Preseed: "a", Init: &LXDInit{}}}},
+		{"lxd.init.storage_backend", Config{LXD: &LXDConfig{Init: &LXDInit{StorageBackend: "x"}}}},
+		{"lxd.bridge.mode", Config{LXD: &LXDConfig{Bridge: &LXDBridge{}}}},
+		{"lxd.bridge.mode", Config{LXD: &LXDConfig{Bridge: &LXDBridge{Mode: "x"}}}},
+		{"lxd.bridge.ipv4_netmask", Config{LXD: &LXDConfig{Bridge: &LXDBridge{Mode: LXDBridgeModeNew, IPv4Address: "10.0.0.1"}}}},
+		{"lxd.bridge.ipv6_netmask", Config{LXD: &LXDConfig{Bridge: &LXDBridge{Mode: LXDBridgeModeNew, IPv6Address: "fd00::1"}}}},
+		{"puppet.install_type", Config{Puppet: &PuppetConfig{InstallType: "x"}}},
+		{"rh_subscription", Config{RHSubscription: &RHSubscriptionConfig{Username: "a"}}},
+		{"rh_subscription", Config{RHSubscription: &RHSubscriptionConfig{Org: "a"}}},
+		{"rh_subscription.service-level", Config{RHSubscription: &RHSubscriptionConfig{ServiceLevel: "a"}}},
+		{"rsyslog.service_reload_command", Config{Rsyslog: &RsyslogConfig{ServiceReloadCommand: &StringOrStringSlice{String: "x"}}}},
+		{"rsyslog.configs[0].content", Config{Rsyslog: &RsyslogConfig{Configs: []RsyslogConfigEntry{{}}}}},
+		{"ubuntu_pro.config.http_proxy", Config{UbuntuPro: &UbuntuProConfig{Config: &UbuntuProSettings{HTTPProxy: StringSetting("x")}}}},
+		{"extra", Config{Extra: RawObject{"": 1}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			var errs ValidationErrors
+			if err := tt.cfg.Validate(); !errors.As(err, &errs) {
+				t.Fatalf("Validate() = %v, want ValidationErrors", err)
+			}
+			if !slices.ContainsFunc(errs, func(e ValidationError) bool { return e.Path == tt.path }) {
+				t.Fatalf("Validate() reported no error at %q:\n%v", tt.path, errs)
+			}
+		})
+	}
+}
+
+func TestValidateReportsMapErrorsInOrder(t *testing.T) {
+	cfg := Config{
+		YumRepos:      YumRepos{"c": {}, "a": {}, "b": {}},
+		DeviceAliases: map[string]string{"z": "", "x": "", "y": ""},
+		Extra:         RawObject{"users": 1, "apt": 1, "packages": 1},
+	}
+	want := cfg.Validate().Error()
+	for range 50 {
+		if got := cfg.Validate().Error(); got != want {
+			t.Fatalf("Validate() order changed between calls:\n%s\n\n%s", got, want)
 		}
 	}
 }

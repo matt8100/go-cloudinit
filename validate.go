@@ -74,7 +74,7 @@ func validateConfigExtra(errs *ValidationErrors, extra RawObject) {
 		return
 	}
 	modules := SupportedModuleSet()
-	for name := range extra {
+	for _, name := range sortedKeys(extra) {
 		if name == "" {
 			errs.add("extra", "extension names must be non-empty")
 			continue

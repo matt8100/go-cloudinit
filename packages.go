@@ -99,7 +99,8 @@ type APTSource struct {
 
 // APTConfig configures the apt module.
 type APTConfig struct {
-	PreserveSourcesList *bool                `yaml:"preserve_sources_list,omitempty"`
+	PreserveSourcesList *bool `yaml:"preserve_sources_list,omitempty"`
+	// Deprecated: cloud-init has no generate_mirrorlists key. Validation rejects it.
 	GenerateMirrorLists *bool                `yaml:"generate_mirrorlists,omitempty"`
 	DisableSuites       []string             `yaml:"disable_suites,omitempty"`
 	Primary             []APTMirrorConfig    `yaml:"primary,omitempty"`

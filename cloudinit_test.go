@@ -1606,11 +1606,41 @@ func TestEmptyConfigRenders(t *testing.T) {
 	}
 }
 
+func TestNoUsersRendersEmptyList(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"only", Config{NoUsers: true}, "users: []\n"},
+		{"with other keys", Config{Hostname: "a", NoUsers: true}, "hostname: a\nusers: []\n"},
+		{"empty Users is omitted", Config{Hostname: "a", Users: []UserEntry{}}, "hostname: a\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := tt.cfg.String()
+			if err != nil {
+				t.Fatalf("String() error = %v", err)
+			}
+			if out != Header+tt.want {
+				t.Fatalf("String() = %q, want %q", out, Header+tt.want)
+			}
+			embedded, err := yaml.Marshal(tt.cfg)
+			if err != nil {
+				t.Fatalf("yaml.Marshal() error = %v", err)
+			}
+			if string(embedded) != tt.want {
+				t.Fatalf("yaml.Marshal() = %q, want %q", embedded, tt.want)
+			}
+		})
+	}
+}
+
 func TestSupportedModulesMatchConfigFields(t *testing.T) {
 	fields := map[string]struct{}{}
 	typ := reflect.TypeFor[Config]()
 	for i := range typ.NumField() {
-		if name, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ","); name != "" {
+		if name, _, _ := strings.Cut(typ.Field(i).Tag.Get("yaml"), ","); name != "" && name != "-" {
 			fields[name] = struct{}{}
 		}
 	}
@@ -1779,6 +1809,8 @@ func TestValidateReportsEachRule(t *testing.T) {
 		{"apt_pipelining", Config{APTPipelining: &IntBoolStringValue{Int: Int(1), Bool: Bool(true)}}},
 		{"users[0].expiredate", Config{Users: []UserEntry{{Name: "a", ExpireDate: "2030-02-30"}}}},
 		{"user", Config{User: &UserEntry{}}},
+		{"users", Config{NoUsers: true, User: &UserEntry{Name: "a"}}},
+		{"users", Config{NoUsers: true, Users: []UserEntry{{Name: "a"}}}},
 		{"groups[0]", Config{Groups: []GroupEntry{{}}}},
 		{"groups[0].members[0]", Config{Groups: []GroupEntry{Group("g", "")}}},
 		{"chpasswd.users[0].name", Config{ChPasswd: &ChPasswd{Users: []PasswordUser{{Password: "x"}}}}},

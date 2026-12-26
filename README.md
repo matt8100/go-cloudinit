@@ -138,6 +138,9 @@ than one YAML type. The package handles both with small constructors rather than
 cfg.PackageUpgrade = cloudinit.Bool(false) // emits `package_upgrade: false`, not omitted
 ```
 
+**No users:** an empty `Users` is omitted, so cloud-init still creates the image's default user. Set
+`NoUsers: true` to render `users: []` and create no users at all.
+
 **Union helpers** for keys that accept multiple shapes:
 
 | Area | Constructors |

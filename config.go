@@ -116,11 +116,16 @@ type Config struct {
 
 	WriteFiles []WriteFile `yaml:"write_files,omitempty"`
 
-	Groups   []GroupEntry `yaml:"groups,omitempty"`
-	User     *UserEntry   `yaml:"user,omitempty"`
-	Users    []UserEntry  `yaml:"users,omitempty"`
-	Password string       `yaml:"password,omitempty"`
-	ChPasswd *ChPasswd    `yaml:"chpasswd,omitempty"`
+	Groups []GroupEntry `yaml:"groups,omitempty"`
+	User   *UserEntry   `yaml:"user,omitempty"`
+	Users  []UserEntry  `yaml:"users,omitempty"`
+	// NoUsers renders an empty users list, so that cloud-init creates no users
+	// at all, not even the image's default user. An empty Users is omitted
+	// instead, which keeps the default user. NoUsers cannot be combined with
+	// User or Users.
+	NoUsers  bool      `yaml:"-"`
+	Password string    `yaml:"password,omitempty"`
+	ChPasswd *ChPasswd `yaml:"chpasswd,omitempty"`
 
 	SSHPWAuth              *BoolOrStringValue  `yaml:"ssh_pwauth,omitempty"`
 	SSHAuthorizedKeys      []string            `yaml:"ssh_authorized_keys,omitempty"`

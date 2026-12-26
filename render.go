@@ -16,7 +16,7 @@ func (c Config) MarshalYAML() (any, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	return portableNode(configAlias(c))
+	return c.node()
 }
 
 // Render validates the config and returns a complete #cloud-config document.
@@ -24,7 +24,7 @@ func (c Config) Render() ([]byte, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	node, err := portableNode(configAlias(c))
+	node, err := c.node()
 	if err != nil {
 		return nil, err
 	}
@@ -47,6 +47,19 @@ func (c Config) String() (string, error) {
 // TrimmedYAML returns YAML text with surrounding whitespace removed.
 func TrimmedYAML(data []byte) string {
 	return strings.TrimSpace(string(data))
+}
+
+func (c Config) node() (*yaml.Node, error) {
+	node, err := portableNode(configAlias(c))
+	if err != nil {
+		return nil, err
+	}
+	if c.NoUsers {
+		node.Content = append(node.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "users"},
+			&yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"})
+	}
+	return node, nil
 }
 
 // yaml11NumberPattern matches strings that YAML 1.1 reads as numbers but

@@ -393,6 +393,7 @@ func everyFieldFixtures() []Config {
 				Interfaces: []WireGuardInterface{{Name: "a", ConfigPath: "/b", Content: "c"}}, ReadinessProbe: []string{"true"},
 			},
 		},
+		{NoUsers: true},
 		{LXD: &LXDConfig{Preseed: "config: {}"}, RHSubscription: &RHSubscriptionConfig{ActivationKey: "a", Org: "b"}},
 	}
 }

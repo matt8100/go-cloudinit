@@ -53,6 +53,9 @@ func (c Config) Validate() error {
 	for i := range c.Users {
 		validateUserEntry(&errs, formatIndex("users", i), &c.Users[i])
 	}
+	if c.NoUsers && (c.User != nil || len(c.Users) > 0) {
+		errs.add("users", "NoUsers cannot be combined with User or Users")
+	}
 	validateChPasswd(&errs, c.ChPasswd)
 	validateSSH(&errs, c)
 	validateCACerts(&errs, c.CACerts)

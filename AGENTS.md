@@ -3,9 +3,11 @@
 ## Project Structure & Module Organization
 This repository is a Go library for generating and validating `#cloud-config` YAML. Source is organized by cloud-init domain:
 
-- `config.go`, `render.go`, `validate.go`, `validate_modules.go`: top-level API, rendering, and validation.
+- `config.go`, `render.go`, `validate.go`, `validate_modules.go`, `validate_system.go`, `validate_integrations.go`, `errors.go`, `doc.go`: top-level API, rendering, and validation.
+- `helpers.go`: pointer helpers and union value types.
 - `commands.go`, `files.go`, `users.go`, `ssh.go`, `certs.go`, `packages.go`, `storage.go`, `system.go`, `integrations.go`: typed module definitions grouped by feature area.
 - `cloudinit_test.go`: unit and regression tests.
+- `example_test.go`: the README examples, compiled and checked.
 - `integration_test.go`: optional schema verification against `cloud-init`.
 - `README.md`: public usage example and project scope.
 

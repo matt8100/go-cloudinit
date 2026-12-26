@@ -61,9 +61,8 @@ var SupportedModules = []string{
 	"rsyslog",
 	"runcmd",
 	"salt_minion",
-	"swap",
-	"spacewalk",
 	"snap",
+	"spacewalk",
 	"ssh",
 	"ssh_authorized_keys",
 	"ssh_deletekeys",
@@ -75,6 +74,7 @@ var SupportedModules = []string{
 	"ssh_publish_hostkeys",
 	"ssh_pwauth",
 	"ssh_quiet_keygen",
+	"swap",
 	"timezone",
 	"ubuntu_pro",
 	"updates",
@@ -185,6 +185,7 @@ type Config struct {
 	WireGuard      *WireGuardConfig      `yaml:"wireguard,omitempty"`
 
 	// Extra holds vendor-specific top-level cloud-config keys. Keys must not
-	// duplicate modules supported directly by Config.
+	// duplicate modules supported directly by Config. Values must not contain
+	// themselves: encoding a cyclic value overflows the stack.
 	Extra RawObject `yaml:",inline,omitempty"`
 }

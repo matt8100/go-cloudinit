@@ -1,6 +1,8 @@
 package cloudinit
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,34 +12,8 @@ import (
 	"testing"
 )
 
-func requireCloudInit(t *testing.T) {
-	t.Helper()
-	if _, err := exec.LookPath("cloud-init"); err != nil {
-		t.Skip("cloud-init binary not available")
-	}
-}
-
-// checkCloudInitSchema renders cfg and validates it with cloud-init.
-func checkCloudInitSchema(t *testing.T, cfg Config) {
-	t.Helper()
-	rendered, err := cfg.Render()
-	if err != nil {
-		t.Fatalf("Render() error = %v", err)
-	}
-	path := filepath.Join(t.TempDir(), "cloud-config.yaml")
-	if err := os.WriteFile(path, rendered, 0o600); err != nil {
-		t.Fatalf("os.WriteFile() error = %v", err)
-	}
-	output, err := exec.Command("cloud-init", "schema", "-c", path, "-t", "cloud-config").CombinedOutput()
-	if err != nil {
-		t.Fatalf("cloud-init schema failed: %v\n%s\n%s", err, output, rendered)
-	}
-}
-
 func TestCloudInitSchemaIntegration(t *testing.T) {
-	requireCloudInit(t)
-
-	cfg := Config{
+	checkSchema(t, Config{
 		Hostname:          "schema-check",
 		PackageUpdate:     Bool(true),
 		Packages:          []PackageEntry{Package("curl")},
@@ -54,100 +30,85 @@ func TestCloudInitSchemaIntegration(t *testing.T) {
 			Mode:  Reboot,
 			Delay: DelayNow(),
 		},
-	}
-
-	checkCloudInitSchema(t, cfg)
+	})
 }
 
 func TestCloudInitSchemaExpandedModuleIntegration(t *testing.T) {
-	requireCloudInit(t)
-
-	cfg := Config{
-		APT: &APTConfig{
-			Sources: map[string]APTSource{
-				"corp": {Source: "deb https://apt.example.com stable main"},
-			},
-		},
-		APKRepos: &APKReposConfig{
-			AlpineRepo: &AlpineRepo{Version: "v3.20"},
-		},
-		APTPipelining: IntStringValue("os"),
-		Snap: &SnapConfig{
-			Commands: &CommandCollection{
-				List: []Command{ShellCommand("install hello-world")},
-			},
-		},
-		YumRepos: YumRepos{
-			"epel": {BaseURL: "https://yum.example.com/epel"},
-		},
-		Zypper: &ZypperConfig{
-			Repos: []ZypperRepo{{ID: "base", BaseURL: "https://zypper.example.com/base"}},
-		},
-		ByobuByDefault:     "enable-system",
-		DisableEC2Metadata: Bool(true),
-		Fan:                &FanConfig{Config: "underlay eth0\n"},
-		GrubDpkg:           &GrubDpkgConfig{Enabled: Bool(true)},
-		Updates:            &HotplugUpdates{Network: &HotplugNetworkConfig{When: []string{"boot", "hotplug"}}},
-		Keyboard:           &KeyboardConfig{Layout: "us"},
-		ManageResolvConf:   Bool(true),
-		ResolvConf:         &ResolvConfConfig{Nameservers: []string{"1.1.1.1"}},
-		RandomSeed:         &RandomSeedConfig{Data: "seed-data", Encoding: "raw"},
-		Drivers:            &UbuntuDriversConfig{Nvidia: &NVIDIADrivers{LicenseAccepted: Bool(true)}},
-		Autoinstall:        &UbuntuAutoinstallConfig{Version: 1},
-		NTP: &NTPConfig{
-			"enabled": true,
-			"servers": []string{"0.pool.ntp.org"},
-		},
-		Ansible: &AnsibleConfig{
-			InstallMethod: AnsibleInstallMethodPip,
-			PackageName:   "ansible",
-			Pull: &AnsiblePull{
-				URL:          "https://git.example.com/ops.git",
-				PlaybookName: "site.yml",
-			},
-		},
-		Chef: &ChefConfig{
-			ServerURL:      "https://chef.example.com",
-			ValidationName: "chef-validator",
-		},
-		Landscape: &LandscapeConfig{
-			Client: &LandscapeClient{
-				AccountName:   "acme",
-				ComputerTitle: "node-01",
-			},
-		},
-		LXD: &LXDConfig{Preseed: "config: {}\n"},
-		MCollective: &MCollectiveConfig{
-			Conf: &MCollectiveConf{PublicCert: "cert"},
-		},
-		Puppet:         &PuppetConfig{Install: Bool(true)},
-		RHSubscription: &RHSubscriptionConfig{Username: "user", Password: "pass"},
-		Rsyslog: &RsyslogConfig{
-			Configs: []RsyslogConfigEntry{RsyslogContent("*.* @192.0.2.15")},
-		},
-		SaltMinion: &SaltMinionConfig{
-			Conf: RawObject{"master": "salt.example.com"},
-		},
-		Spacewalk: &SpacewalkConfig{Server: "spacewalk.example.com", ActivationKey: "activation-key"},
-		UbuntuPro: &UbuntuProConfig{Token: "pro-token"},
-		WireGuard: &WireGuardConfig{
-			Interfaces: []WireGuardInterface{{
-				Name:       "wg0",
-				ConfigPath: "/etc/wireguard/wg0.conf",
-				Content:    "[Interface]\nPrivateKey = abc\n",
-			}},
-		},
-	}
-
-	checkCloudInitSchema(t, cfg)
+	checkSchema(t, expandedModulesConfig())
 }
 
-func TestCloudInitSchemaAmbiguousStrings(t *testing.T) {
-	requireCloudInit(t)
-	for _, content := range []string{"\nmanaged\n", "  indented\nnext\n", "\ttab\n", "=", "<<", "0x_", ".5_", "yes", "0644", "12:30"} {
-		t.Run(content, func(t *testing.T) {
-			checkCloudInitSchema(t, Config{WriteFiles: []WriteFile{{Path: "/f", Content: content}}})
-		})
+func TestCloudInitSchemaAwkwardValuesIntegration(t *testing.T) {
+	checkSchema(t, Config{
+		User:       &UserEntry{Name: "alice", ExpireDate: "2030-01-31"},
+		RunCmd:     []Command{ExecCommand(append([]string{"test"}, awkwardStrings...)...)},
+		WriteFiles: []WriteFile{{Path: "/x", Content: "\n[Unit]\nDescription=x\n"}},
+		Mounts:     []MountEntry{{Spec: "ephemeral0", File: "/mnt"}},
+		YumRepos:   YumRepos{"mongodb-org-7.0": {BaseURL: "https://yum.example.com/mongodb"}},
+		NTP: &NTPConfig{"ntp_client": "mine", "config": map[string]any{
+			"confpath": "/etc/mine.conf", "check_exe": "mined", "packages": []string{"mine"}, "service_name": "mine", "template": "x"}},
+	})
+}
+
+// TestRenderedValuesReadBackByPyYAML uses the parser cloud-init uses.
+func TestRenderedValuesReadBackByPyYAML(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil || exec.Command(python, "-c", "import yaml").Run() != nil {
+		t.Skip("python3 with PyYAML not available")
+	}
+
+	items := []any{1e6, 2.5e6, 1e-5, 1e100, 0.5, 5.0, 7, true, nil}
+	for _, s := range awkwardStrings {
+		items = append(items, s)
+	}
+	want := map[string]any{"nested": []any{[]any{items}}, "<<": map[string]any{"=": "<<"}}
+	rendered, err := Config{Extra: RawObject{"v": want}}.Render()
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+
+	cmd := exec.Command(python, "-c", "import json, sys, yaml; print(json.dumps(yaml.safe_load(sys.stdin.buffer)['v']))")
+	cmd.Stdin = bytes.NewReader(rendered)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("PyYAML failed: %v\n%s\n%s", err, output, rendered)
+	}
+	var got, wantJSON any
+	if err := json.Unmarshal(output, &got); err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(encoded, &wantJSON); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, wantJSON) {
+		t.Fatalf("PyYAML read\n%q\nwant\n%q\nfrom\n%s", got, wantJSON, rendered)
+	}
+}
+
+func checkSchema(t *testing.T, cfg Config) {
+	t.Helper()
+	if _, err := exec.LookPath("cloud-init"); err != nil {
+		t.Skip("cloud-init binary not available")
+	}
+
+	rendered, err := cfg.Render()
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cloud-config.yaml")
+	if err := os.WriteFile(path, rendered, 0o600); err != nil {
+		t.Fatalf("os.WriteFile() error = %v", err)
+	}
+
+	cmd := exec.Command("cloud-init", "schema", "-c", path, "-t", "cloud-config")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("cloud-init schema failed: %v\n%s", err, output)
 	}
 }
 
@@ -169,9 +130,11 @@ func TestCloudInitSchemaAcceptsEveryField(t *testing.T) {
 		}
 	}
 
-	requireCloudInit(t)
+	if _, err := exec.LookPath("cloud-init"); err != nil {
+		t.Skip("cloud-init binary not available")
+	}
 	for i, cfg := range fixtures {
-		t.Run(strconv.Itoa(i), func(t *testing.T) { checkCloudInitSchema(t, cfg) })
+		t.Run(strconv.Itoa(i), func(t *testing.T) { checkSchema(t, cfg) })
 	}
 	t.Run("newer", func(t *testing.T) {
 		output, err := exec.Command("cloud-init", "--version").CombinedOutput()
@@ -186,7 +149,7 @@ func TestCloudInitSchemaAcceptsEveryField(t *testing.T) {
 		if major < 26 {
 			t.Skipf("cloud-init %s may predate these keys", match[0])
 		}
-		checkCloudInitSchema(t, newer)
+		checkSchema(t, newer)
 	})
 }
 
@@ -254,14 +217,13 @@ func everyFieldFixtures() []Config {
 			}},
 			Groups: []GroupEntry{Group("a"), Group("b", "c")},
 			User:   &UserEntry{Name: "a"},
-			Users: []UserEntry{UserReference("default"), {SnapUser: "a@example.com"}, {
+			Users: []UserEntry{UserReference("default"), {
 				Name: "b", Doas: []string{"permit nopass b"}, ExpireDate: "2030-01-02", GECOS: "B", Groups: []string{"a"},
 				HomeDir: "/b", Inactive: "5", LockPasswd: yes, NoCreateHome: Bool(false), NoLogInit: yes, NoUserGroup: yes,
 				Passwd: "a", HashedPasswd: "b", PlainTextPasswd: "c", CreateGroups: yes, PrimaryGroup: "b",
 				SELinuxUser: "b", Shell: "/bin/sh", SSHAuthorizedKeys: []string{"ssh-rsa a"}, SSHImportID: []string{"gh:b"},
 				SSHRedirectUser: Bool(false), System: Bool(false), Sudo: []string{"ALL=(ALL) ALL"}, UID: Int(1000),
 			}},
-			Password: "a",
 			ChPasswd: &ChPasswd{Expire: yes, Users: []PasswordUser{
 				{Name: "a", Type: PasswordTypeText, Password: "a"}, {Name: "b", Password: "b"}, {Name: "c", Type: PasswordTypeRandom},
 			}},
@@ -278,7 +240,7 @@ func everyFieldFixtures() []Config {
 			SSHKeyConsoleBlacklist: []string{"a"}, SSHFPConsoleBlacklist: []string{"b"},
 			CACerts: &CACertsConfig{RemoveDefaults: yes, Trusted: []string{"a"}}, FinalMessage: "done",
 			Mounts:             []MountEntry{{Spec: "sdb", File: "/b", VFSType: "ext4", Options: "noatime", Freq: "0", PassNo: "2"}},
-			MountDefaultFields: &MountDefaults{2: StringPtr("auto")},
+			MountDefaultFields: &MountDefaults{2: StringPtr("auto"), 3: StringPtr("defaults"), 4: StringPtr("0"), 5: StringPtr("2")},
 			Swap:               &SwapDefinition{Filename: "/swap", Size: AutoSize(), MaxSize: HumanSize("1.5G")},
 			DeviceAliases:      map[string]string{"a": "/dev/sdb"},
 			DiskSetup: DiskSetupMap{
@@ -394,6 +356,7 @@ func everyFieldFixtures() []Config {
 			},
 		},
 		{NoUsers: true},
+		{Users: []UserEntry{{SnapUser: "a@example.com"}}, Password: "a"},
 		{LXD: &LXDConfig{Preseed: "config: {}"}, RHSubscription: &RHSubscriptionConfig{ActivationKey: "a", Org: "b"}},
 	}
 }

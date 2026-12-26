@@ -3,7 +3,8 @@
 A Go library for building, validating, and rendering `#cloud-config` documents.
 
 It gives you a typed `Config` struct modeled on cloud-init's schema, so programs can produce
-cloud-config on the fly instead of templating YAML strings by hand. Rendering and validation are
+cloud-config on the fly instead of templating YAML strings by hand. It only writes documents:
+unmarshaling existing cloud-config into `Config` is not supported. Rendering and validation are
 both pure Go — no external tooling is needed at runtime.
 
 ## Contents
@@ -29,7 +30,7 @@ go get github.com/matt8100/go-cloudinit
 import "github.com/matt8100/go-cloudinit"   // package name is cloudinit
 ```
 
-Requires Go 1.24.4 or newer. The only dependency is `go.yaml.in/yaml/v3`.
+Requires Go 1.24 or newer. The only dependency is `go.yaml.in/yaml/v3`.
 
 ## Quick start
 
@@ -96,7 +97,7 @@ write_files:
 | `(Config) Render() ([]byte, error)` | Validates, then returns the full document including the `#cloud-config` header. |
 | `(Config) String() (string, error)` | Same as `Render`, as a `string`. |
 | `(Config) Validate() error` | Validates without rendering. Returns `ValidationErrors`. |
-| `(Config) MarshalYAML()` | Validates, then marshals — so embedding a `Config` in a larger YAML document stays safe. |
+| `(Config) MarshalYAML()` | Validates, then marshals. Lets a `Config` be a field or map value in a larger `go.yaml.in/yaml/v3` document. |
 | `Header` | The `"#cloud-config\n"` prefix constant. |
 | `TrimmedYAML([]byte) string` | Strips surrounding whitespace from rendered YAML; handy in tests. |
 | `SupportedModules` / `SupportedModuleSet()` | The list (and set form) of top-level keys this package models. |
@@ -104,6 +105,16 @@ write_files:
 
 `Render` always validates first and returns an error instead of an invalid document. The contents of
 `Extra` are the exception: they are rendered as given.
+
+To put a `Config` in a larger document, use it as an ordinary field or map value, and marshal the
+document with `go.yaml.in/yaml/v3`:
+
+- Other YAML packages, **including `gopkg.in/yaml.v3`**, call `MarshalYAML` too but write the result
+  incorrectly, without an error. With those, put the output of `String` in your document instead.
+- JSON encoders, and YAML packages that work through JSON such as `sigs.k8s.io/yaml`, ignore the YAML
+  tags and skip validation. Use `String` there too.
+- Do not embed `Config` in a struct or tag it `yaml:",inline"`. Embedding drops the struct's other
+  fields, and inlining skips validation.
 
 ### Vendor extensions
 
@@ -138,8 +149,13 @@ than one YAML type. The package handles both with small constructors rather than
 cfg.PackageUpgrade = cloudinit.Bool(false) // emits `package_upgrade: false`, not omitted
 ```
 
-**No users:** an empty `Users` is omitted, so cloud-init still creates the image's default user. Set
-`NoUsers: true` to render `users: []` and create no users at all.
+**Empty values:** empty strings, lists and maps count as unset and are omitted, so cloud-init uses its
+default.
+
+**Users:** an empty `Users` is omitted, which keeps the image's default user. Set `NoUsers: true` to render
+`users: []` and create no users at all. `UserReference("default")` in `Users` stands for the default user.
+`Config.User` instead changes the default user: `&UserEntry{Name: name}` *renames* it, and so does
+`DefaultUserReference(name)`, in a form cloud-init deprecates.
 
 **Union helpers** for keys that accept multiple shapes:
 
@@ -160,7 +176,7 @@ renders as a list, matching how cloud-init reads each form.
 
 ## Validation
 
-`Validate` collects *all* problems rather than stopping at the first, and reports each one with a
+`Validate` collects problems from the whole document rather than stopping at the first, and reports each one with a
 precise field path:
 
 ```go
@@ -192,8 +208,38 @@ if errors.As(err, &errs) {
 
 `ValidationErrors` is a `[]ValidationError`, each with a `Path` and `Message`.
 
-Some rules are deliberately stricter than the upstream schema. For example, `ansible` requires
-`install_method` and `package_name`, and `chef` requires `server_url` and `validation_name`.
+Some rules are deliberately stricter than the upstream schema, usually because cloud-init itself fails
+on or ignores the value. Among them:
+
+- `ansible` requires `install_method` and `package_name`; `chef` requires `server_url` and
+  `validation_name`; each `disk_setup` entry requires `layout`.
+- `yum_repo_dir` requires `yum_repos`, and `resolv_conf` requires `manage_resolv_conf: true`.
+- `fs_setup` requires `device` and one of `filesystem` or `cmd`. `cmd` must be a string and
+  `extra_opts` a list. An `mbr` layout can have at most 4 partitions, and partition sizes are
+  percentages of the disk, from 1 to 100, that must leave space for the last partition.
+- `mount_default_fields` needs the last four fields, because cloud-init has no fallback for a null.
+- `mounts` entries cannot have a gap or contain whitespace. Their paths cannot use octal escapes such as
+  `\040` either, because cloud-init versions differ in how they write them to `/etc/fstab`.
+- Commands cannot be empty, and `write_files` permissions must be octal.
+- `lxd.preseed` excludes `init` and `bridge`, and a bridge address needs its netmask.
+- `rh_subscription` credentials and `salt_minion` keys must come in pairs, and `service-level` needs `auto-attach`.
+- User SSH keys exclude `system` and `no_create_home`. `users` can hold one `snapuser` entry, and not
+  together with the default user.
+- `locale` can be a name or `false`, not `true`. `yum_repos` values cannot contain `%`.
+- Strings must be valid UTF-8, except `write_files` content, `random_seed` data and `RawObject` contents.
+- `user.ssh_import_id` is rejected in favor of the top-level key, as is `password` together with
+  `chpasswd.users`. A string `ssh_pwauth` must be a boolean word or `unchanged`.
+- `apt_pipelining` must be `false`, 0 to 5, or a mode name. A custom `ntp_client` needs a full `config`.
+- `wireguard` interfaces require `name`, `config_path` and `content`; `rsyslog.remotes` must parse.
+
+Some rules are looser, because cloud-init itself handles these values but its schema rejects them:
+IPv6 addresses as `ntp` servers, integer `fs_setup` partitions, and Jinja expressions such as
+`{{ v1.instance_id }}` in URLs and `ntp` host names. cloud-init expands those only when the document starts with a
+`## template: jinja` line, which you must add to the rendered output yourself. The template is expanded before the YAML is
+parsed, so YAML escapes inside an expression break it: prefer `v1.region` to quoted forms such as
+`ds["meta_data"]`, above all in text with control characters or a leading blank line. Validation does not
+check the format of a URL, `ntp` host, `mounts` field, `yum_repos` value, `fs_setup` command, permission, expiry
+date or `ssh_pwauth` that contains Jinja.
 
 ## Supported modules
 
@@ -240,8 +286,9 @@ them against the real schema:
 cloud-init schema -c <rendered-file> -t cloud-config
 ```
 
-Without the binary, those tests skip. They were last verified against cloud-init 25.1.4. You can also
-run the check by hand on any rendered document.
+One more test reads rendered values back with PyYAML, the parser cloud-init uses. Without the binary or
+PyYAML, those tests skip. They were last verified against cloud-init 26.2; an older version can reject
+keys that this package supports. You can also run the check by hand on any rendered document.
 
 ## Project layout
 
@@ -249,12 +296,12 @@ run the check by hand on any rendered document.
 | --- | --- |
 | `config.go` | `Config` struct and `SupportedModules` |
 | `render.go` | Rendering and YAML marshaling |
-| `validate.go`, `validate_modules.go` | Validation entry point and per-module rules |
+| `validate.go`, `validate_modules.go`, `validate_system.go`, `validate_integrations.go` | Validation entry point and per-module rules |
 | `errors.go` | `ValidationError` / `ValidationErrors` |
 | `helpers.go` | Pointer helpers and union value types |
 | `commands.go`, `files.go`, `users.go`, `ssh.go`, `certs.go` | Command, file, user, and auth types |
 | `packages.go`, `storage.go`, `system.go`, `integrations.go` | Module types by feature area |
-| `cloudinit_test.go` | Unit and regression tests |
+| `cloudinit_test.go`, `example_test.go` | Unit and regression tests, and the runnable examples above |
 | `integration_test.go` | Optional `cloud-init schema` verification |
 
 See `AGENTS.md` for contribution conventions.
